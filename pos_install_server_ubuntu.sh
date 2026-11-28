@@ -21,7 +21,7 @@
 # 11. Gerencia somente o grupo operacional informado, preservando maiúsculas/minúsculas, e usuários com barreiras operacionais no sudoers, sem isolamento contra administradores.
 # 12. Configura e ativa o Firewall UFW Dual-Stack (IPv4/IPv6) liberando portas SSH detectadas e Zabbix Agent (10050/tcp).
 # 13. Opcionalmente personaliza o editor Vim com tema Sonokai, Airline e plugins fixados por commit com suporte multi-usuário (/root, /etc/skel, /home).
-# 14. Instala o Banner dinâmico de Boas-Vindas no login (/usr/local/bin/motd_banner.sh integrado ao /etc/profile.d e /etc/bash.bashrc) com Hostname, Sistema, Kernel, Data de instalação, Uptime, CPU/Load, barras de RAM/SWAP/Discos, IPs, UFW e Reboot Pendente.
+# 14. Instala o Banner dinâmico de Boas-Vindas no login (/usr/local/bin/motd_banner.sh integrado ao /etc/profile.d e /etc/bash.bashrc) com Hostname, Sistema, Kernel, Data de instalação, Uptime, CPU/Load, barras de RAM/SWAP/Discos, IP/Máscara, Gateway, DNS, UFW e Reboot Pendente.
 # 15. Exibe o Resumo da Instalação com auditoria completa de status, pacotes, serviços e grava os logs em /root e na Home.
 # ==============================================================================
 
@@ -1678,14 +1678,54 @@ if [ "$DISCOS_ENCONTRADOS" -eq 0 ]; then
   fi
 fi
 
-# Interfaces de Rede e Endereços IPv4
+# Interfaces de Rede, Máscara, Gateway e DNS
+cidr_to_netmask() {
+  local prefix="$1" mask="" i=0 bits=0
+  [[ "$prefix" =~ ^[0-9]+$ ]] && [ "$prefix" -ge 0 ] && [ "$prefix" -le 32 ] || return 1
+  for ((i=0; i<4; i++)); do
+    if [ "$prefix" -ge 8 ]; then
+      bits=255
+      prefix=$((prefix - 8))
+    elif [ "$prefix" -gt 0 ]; then
+      bits=$((256 - (1 << (8 - prefix))))
+      prefix=0
+    else
+      bits=0
+    fi
+    mask="${mask}${mask:+.}${bits}"
+  done
+  printf '%s\n' "$mask"
+}
+
+get_dns_servers() {
+  local raw=""
+  if [ -r /etc/resolv.conf ]; then
+    if grep -qE '^nameserver[[:space:]]+127\.0\.0\.53([[:space:]]|$)' /etc/resolv.conf 2>/dev/null && [ -r /run/systemd/resolve/resolv.conf ]; then
+      raw=$(awk '/^nameserver[[:space:]]+/ {print $2}' /run/systemd/resolve/resolv.conf 2>/dev/null)
+    else
+      raw=$(awk '/^nameserver[[:space:]]+/ {print $2}' /etc/resolv.conf 2>/dev/null)
+    fi
+  elif [ -r /run/systemd/resolve/resolv.conf ]; then
+    raw=$(awk '/^nameserver[[:space:]]+/ {print $2}' /run/systemd/resolve/resolv.conf 2>/dev/null)
+  fi
+  if [ -z "$raw" ] && command -v resolvectl >/dev/null 2>&1; then
+    raw=$(resolvectl dns 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || ($i ~ /:/ && $i !~ /:$/)) print $i}')
+  fi
+  [ -n "$raw" ] || { printf 'N/A\n'; return 0; }
+  printf '%s\n' "$raw" | awk '!seen[$0]++ {out = (out == "" ? $0 : out ", " $0)} END {print (out == "" ? "N/A" : out)}'
+}
+
 IPS_ENCONTRADOS=0
-IPS_RAW=$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 != "lo" {split($4, a, "/"); print $2, a[1]}')
+IPS_RAW=$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 != "lo" {split($4, a, "/"); print $2, a[1], a[2]}')
 if [ -n "$IPS_RAW" ]; then
-  while read -r iface ip_addr; do
+  while read -r iface ip_addr prefix; do
     if [ -n "$iface" ] && [ -n "$ip_addr" ]; then
       IPS_ENCONTRADOS=1
-      print_row_color "IP (${iface}):" "\033[36m" "$ip_addr"
+      if [ -n "$prefix" ] && netmask=$(cidr_to_netmask "$prefix"); then
+        print_row_color "IP (${iface}):" "\033[36m" "${ip_addr}/${prefix} (Máscara: ${netmask})"
+      else
+        print_row_color "IP (${iface}):" "\033[36m" "$ip_addr"
+      fi
     fi
   done <<< "$IPS_RAW"
 fi
@@ -1694,6 +1734,11 @@ if [ "$IPS_ENCONTRADOS" -eq 0 ]; then
   IP_FALLBACK=$(hostname -I 2>/dev/null | awk '{print $1}')
   print_row_color "IP Local:" "\033[36m" "${IP_FALLBACK:-N/A}"
 fi
+
+GW_INFO=$(ip -4 route show default 2>/dev/null | awk '/^default/ {for (i=1;i<=NF;i++) {if ($i=="via") gw=$(i+1); if ($i=="dev") dev=$(i+1)} if (gw!="") {print gw (dev!="" ? " (" dev ")" : ""); exit} if (dev!="") {print dev " (rota direta)"; exit}}')
+print_row_color "Gateway:" "\033[36m" "${GW_INFO:-N/A}"
+DNS_INFO=$(get_dns_servers)
+print_row_color "DNS:" "\033[36m" "${DNS_INFO}"
 
 # Status do Firewall UFW
 if (grep -qs -i "^ENABLED=yes" /etc/ufw/ufw.conf 2>/dev/null && systemctl is-active --quiet ufw 2>/dev/null) || (ufw status 2>/dev/null | grep -qi "^Status:[[:space:]]*active"); then
