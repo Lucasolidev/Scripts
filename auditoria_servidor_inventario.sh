@@ -418,6 +418,9 @@ PENDING_UPDATES_COUNT=0
 REBOOT_NEEDED="Não"
 REBOOT_REASON=""
 FIREWALL_SUMMARY_STATE="Não verificado (Seção 6 omitida)"
+FW_ACTIVE_ANY=0
+UFW_RULES_CACHE=""
+FWD_ALL_CACHE=""
 PRIMARY_IP=""
 PUBLIC_IP="Não verificado"
 APT_SIM=""
@@ -3598,6 +3601,7 @@ if command -v ufw >/dev/null 2>&1; then
         echo -e "    • ${BOLD}Firewall UFW:${NC} ${FG_GREEN}${BOLD}ATIVO${NC}"
         echo -e "      ${BOLD}Regras Configuradas no UFW (ufw status numbered):${NC}"
         UFW_NUMBERED=$(ufw status numbered 2>/dev/null || echo "$UFW_OUT")
+        UFW_RULES_CACHE="$UFW_NUMBERED"
         while IFS= read -r ufw_l; do
             echo -e "        ${ufw_l}"
         done <<< "$UFW_NUMBERED"
@@ -3613,7 +3617,8 @@ if command -v firewall-cmd >/dev/null 2>&1; then
         FIREWALL_SUMMARY_STATE="ATIVO (Firewalld)"
         echo -e "    • ${BOLD}Firewalld (RHEL/SUSE):${NC} ${FG_GREEN}${BOLD}ATIVO${NC}"
         echo -e "      ${BOLD}Zonas, Serviços e Portas Liberadas no Firewalld:${NC}"
-        firewall-cmd --list-all 2>/dev/null | sed 's/^/        /' || true
+        FWD_ALL_CACHE=$(firewall-cmd --list-all 2>/dev/null || true)
+        [[ -n "$FWD_ALL_CACHE" ]] && echo "$FWD_ALL_CACHE" | awk '{print "        " $0}'
     else
         echo -e "    • ${BOLD}Firewalld:${NC} ${FG_YELLOW}INATIVO${NC}"
     fi
@@ -3752,6 +3757,40 @@ echo -e "  ${BOLD}Portas Abertas em Escuta (LISTEN TCP/UDP) e Processos Respons�
 printf "    ${BOLD}%-6s %-22s %-7s %-10s %-22s %s${NC}\n" "PROTO" "ENDEREÇO LOCAL" "PORTA" "ESCOPO" "PROCESSO (PID)" "SERVIÇO / DIRETÓRIO (CWD)"
 draw_separator
 
+is_sensitive_port_exposed() {
+    local chk_port="$1" chk_proto="$2"
+    [[ "$chk_port" == "2375" ]] && return 0
+
+    if (( ${#DOCKER_PUBLIC_PORTS[@]} > 0 )); then
+        local dp
+        for dp in "${DOCKER_PUBLIC_PORTS[@]}"; do
+            if [[ "$dp" == *":${chk_port}->"* || "$dp" == *":${chk_port} "* ]]; then
+                return 0
+            fi
+        done
+    fi
+
+    (( FW_ACTIVE_ANY == 0 )) && return 0
+
+    if [[ -n "$UFW_RULES_CACHE" ]]; then
+        if echo "$UFW_RULES_CACHE" | grep -E "ALLOW IN[[:space:]]+Anywhere" | grep -qE "\b${chk_port}(/${chk_proto})?\b"; then
+            return 0
+        fi
+        return 1
+    fi
+
+    if [[ -n "$FWD_ALL_CACHE" ]]; then
+        if echo "$FWD_ALL_CACHE" | grep -E "^\s*ports:" | grep -qE "\b${chk_port}/${chk_proto}\b"; then
+            return 0
+        fi
+        return 1
+    fi
+
+    return 0
+}
+
+FW_PROTECTED_PORTS=()
+
 if command -v ss >/dev/null 2>&1; then
     while IFS='|' read -r proto local_addr port proc_raw pid_num; do
         [[ -z "$proto" ]] && continue
@@ -3787,10 +3826,14 @@ if command -v ss >/dev/null 2>&1; then
             "$proto" "$local_addr" "$port" "$scope" "${proc_raw:-N/A}" "$extra_context"
 
         if [[ "$scope" == "PÚBLICO" ]] && [[ "$port" =~ ^(111|161|2049|2375|3306|3389|5432|5900|6379|9100|9200|10050|10051|11211|27017)$ ]]; then
-            if [[ "$port" == "2375" ]]; then
-                add_critical_alert "Porta Docker API sem TLS (${port}/${proto} - ${proc_raw}) aberta publicamente em ${local_addr}!"
+            if is_sensitive_port_exposed "$port" "$proto"; then
+                if [[ "$port" == "2375" ]]; then
+                    add_critical_alert "Porta Docker API sem TLS (${port}/${proto} - ${proc_raw}) aberta publicamente em ${local_addr}!"
+                else
+                    add_alert "Porta sensível de banco/gerência (${port}/${proto} - ${proc_raw}) está aberta em todas as interfaces (${local_addr})."
+                fi
             else
-                add_alert "Porta sensível de banco/gerência (${port}/${proto} - ${proc_raw}) está aberta em todas as interfaces (${local_addr})."
+                add_unique_item FW_PROTECTED_PORTS "${port}/${proto} (${proc_raw})"
             fi
         fi
     done < <(ss -tulpn 2>/dev/null | awk '$1 !~ /^(Netid|State)$/ {
@@ -3822,6 +3865,11 @@ if command -v ss >/dev/null 2>&1; then
         proc_display = (pid != "" ? proc_name " (" pid ")" : proc_name)
         print proto "|" addr "|" port "|" proc_display "|" pid
     }' | sort -t'|' -k3,3n -k1,1 -u)
+    if (( ${#FW_PROTECTED_PORTS[@]} > 0 )); then
+        FW_PROT_STR=$(printf '%s, ' "${FW_PROTECTED_PORTS[@]}" | sed 's/, $//')
+        echo -e ""
+        log_info "Bind em 0.0.0.0/[::] filtrado pelo Firewall (${FIREWALL_SUMMARY_STATE}): ${FG_GREEN}${FW_PROT_STR}${NC}"
+    fi
 else
     netstat -tulpn 2>/dev/null | awk 'NR>2 {printf "    %-6s %-25s %-30s\n", $1, $4, $7}' || true
 fi
