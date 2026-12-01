@@ -344,11 +344,21 @@ ETAPA="repositório e pacotes"
 print_header "REPOSITÓRIO E INSTALAÇÃO DE PACOTES"
 
 apt_nonint() {
-    apt-get \
-        -o DPkg::Lock::Timeout=120 \
-        -o Dpkg::Options::="--force-confdef" \
-        -o Dpkg::Options::="--force-confold" \
-        "$@" > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null
+    (
+        umask 022
+        apt-get \
+            -o DPkg::Lock::Timeout=120 \
+            -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-confold" \
+            "$@"
+    ) > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null
+}
+
+dpkg_nonint() {
+    (
+        umask 022
+        dpkg --force-confdef --force-confold "$@"
+    ) > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null
 }
 
 show_apt_log_tail() {
@@ -383,7 +393,7 @@ case "$OS_VERSION" in
         REPO_URL="https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/${REPO_DEB}"
         log_info "Ramo Ubuntu 24.04 LTS (Noble): baixando repositório oficial Zabbix 7.0 LTS..."
         curl -fsSL "$REPO_URL" -o "${RUNTIME_DIR}/${REPO_DEB}" || fatal "Falha ao baixar repositório Zabbix 7.0 para Ubuntu 24.04."
-        if ! dpkg --force-confdef --force-confold -i "${RUNTIME_DIR}/${REPO_DEB}" > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null; then
+        if ! dpkg_nonint -i "${RUNTIME_DIR}/${REPO_DEB}"; then
             show_apt_log_tail
             fatal "Falha ao registrar pacote de repositório Zabbix 7.0 (Ubuntu 24.04)."
         fi
@@ -394,7 +404,7 @@ case "$OS_VERSION" in
         REPO_URL="https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/${REPO_DEB}"
         log_info "Ramo Ubuntu 26.04 LTS (Resolute): baixando repositório oficial Zabbix 7.0 LTS..."
         curl -fsSL "$REPO_URL" -o "${RUNTIME_DIR}/${REPO_DEB}" || fatal "Falha ao baixar repositório Zabbix 7.0 para Ubuntu 26.04."
-        if ! dpkg --force-confdef --force-confold -i "${RUNTIME_DIR}/${REPO_DEB}" > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null; then
+        if ! dpkg_nonint -i "${RUNTIME_DIR}/${REPO_DEB}"; then
             show_apt_log_tail
             fatal "Falha ao registrar pacote de repositório Zabbix 7.0 (Ubuntu 26.04)."
         fi
@@ -409,6 +419,11 @@ if ! apt_nonint update; then
     fatal "Falha ao atualizar o catálogo de pacotes APT após adicionar o repositório Zabbix."
 fi
 log_success "Catálogo de pacotes atualizado."
+
+# Garante permissão de travessia em /etc/zabbix e /etc/snmp antes do postinst dos pacotes
+install -d -o root -g root -m 0755 /etc/zabbix /etc/snmp
+[[ ! -d /etc/zabbix/zabbix_agentd.d ]] || chmod 0755 /etc/zabbix/zabbix_agentd.d
+[[ ! -d /etc/zabbix/zabbix_proxy.d ]] || chmod 0755 /etc/zabbix/zabbix_proxy.d
 
 PACOTES_ESSENCIAIS=(
     "zabbix-proxy-sqlite3"
