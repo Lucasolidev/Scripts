@@ -293,7 +293,6 @@ ask_validated() {
         case "$validator" in
             zbx_name)    is_valid_zbx_name "$value" && valid=0 ;;
             host_or_ip)  is_valid_host_or_ip "$value" && valid=0 ;;
-            ip)          is_valid_ip "$value" && valid=0 ;;
         esac
         if (( valid == 0 )); then
             printf -v "$var_name" '%s' "$value"
@@ -301,6 +300,21 @@ ask_validated() {
         fi
         log_warning "$err_msg"
     done
+}
+
+detect_local_ip() {
+    local ip=""
+    if command -v ip >/dev/null 2>&1; then
+        ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}')
+    fi
+    if [[ -z "$ip" ]]; then
+        ip=$(hostname -I 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i !~ /^127\./ && $i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}')
+    fi
+    if [[ -n "$ip" ]] && is_valid_ip "$ip"; then
+        printf '%s' "$ip"
+    else
+        printf '127.0.0.1'
+    fi
 }
 
 DEFAULT_PROXY_HOSTNAME="Cliente_ZabbixProxy"
@@ -318,10 +332,8 @@ ask_validated ZBX_SERVER_HOST "Servidor Zabbix Server central" "$DEFAULT_SERVER_
     "Endereço do servidor inválido. Informe um FQDN ou endereço IP válido."
 log_info "Servidor central definido: ${FG_GREEN}${ZBX_SERVER_HOST}${NC}"
 
-DEFAULT_PROXY_IP="192.168.1.254"
-ask_validated PROXY_IP "IP do servidor Zabbix/Proxy local" "$DEFAULT_PROXY_IP" ip \
-    "IP inválido. Informe um endereço IPv4 (ex.: 192.168.0.7) ou IPv6 válido."
-log_info "IP do Proxy local definido: ${FG_GREEN}${PROXY_IP}${NC}"
+PROXY_IP=$(detect_local_ip)
+log_info "IP local detectado automaticamente para o Agente: ${FG_GREEN}${PROXY_IP}${NC}"
 
 # ==============================================================================
 # 3 - REPOSITÓRIO OFICIAL E INSTALAÇÃO DE PACOTES (ISOLADO POR VERSÃO DO SO)
@@ -507,10 +519,15 @@ install_config "${RUNTIME_DIR}/zabbix_proxy.conf" /etc/zabbix/zabbix_proxy.conf 
 log_success "Configuração do Zabbix Proxy gravada (substituição atômica com backup)."
 
 log_info "Preparando /etc/zabbix/zabbix_agentd.conf..."
+if [[ "$PROXY_IP" != "127.0.0.1" ]]; then
+    AGENT_SERVERS="127.0.0.1,${PROXY_IP}"
+else
+    AGENT_SERVERS="127.0.0.1"
+fi
 cat << EOF > "${RUNTIME_DIR}/zabbix_agentd.conf"
 Hostname=${AGENT_HOSTNAME}
-Server=127.0.0.1,${PROXY_IP}
-ServerActive=127.0.0.1,${PROXY_IP}
+Server=${AGENT_SERVERS}
+ServerActive=127.0.0.1
 ListenPort=10050
 PidFile=/run/zabbix/zabbix_agentd.pid
 LogFile=/var/log/zabbix/zabbix_agentd.log
