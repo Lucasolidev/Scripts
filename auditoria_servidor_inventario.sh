@@ -2166,7 +2166,7 @@ fi
 
 if command -v java >/dev/null 2>&1; then
     RUNTIME_FOUND=$((RUNTIME_FOUND + 1))
-    JAVA_VER=$(java -version 2>&1 | head -n 1 | tr -d '"' || echo "Instalado")
+    JAVA_VER=$(java -version 2>&1 | grep -vE '^Picked up ' | head -n 1 | tr -d '"' || echo "Instalado")
     echo -e "    • ${BOLD}Java (JVM):${NC} ${FG_GREEN}${JAVA_VER}${NC}"
     add_unique_item RESUMO_APPS_VERSOES "Java:${JAVA_VER}"
     JAVA_PROCS=$(pgrep -fa "java " 2>/dev/null | grep -v "grep" || true)
@@ -2861,7 +2861,7 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                             apache2|httpd) wv=$($wb -v 2>/dev/null | head -n 1) ;;
                             node)    wv="Node.js $(node -v 2>/dev/null)" ;;
                             python3) wv=$(python3 --version 2>/dev/null) ;;
-                            java)    wv=$(java -version 2>&1 | head -n 1) ;;
+                            java)    wv=$(java -version 2>&1 | grep -vE '^Picked up ' | head -n 1) ;;
                             *)       wv="$wb" ;;
                         esac
                         echo "RUNTIME|${wb}|${wv}"
@@ -2943,6 +2943,13 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                         fi
                     done
                 done
+                if [ -d /usr/lib/unifi ] || [ -d /config/data ]; then
+                    uf_ver=""
+                    if [ -r /usr/lib/unifi/webapps/ROOT/app-unifi/app.html ]; then
+                        uf_ver=$(grep -oE "version:[[:space:]]*[\"\047][0-9]+\.[0-9]+\.[0-9]+[\"\047]" /usr/lib/unifi/webapps/ROOT/app-unifi/app.html 2>/dev/null | head -n 1 | tr -dc "0-9.")
+                    fi
+                    echo "APP|UniFi Controller${uf_ver:+ v$uf_ver}|/usr/lib/unifi"
+                fi
             ' </dev/null 2>/dev/null || true)
 
             if [[ -n "$CT_PROBE" ]]; then
@@ -3214,6 +3221,60 @@ check_infra_service "vsftpd"               "Servidor FTP (vsftpd)"              
 check_infra_service "proftpd"              "Servidor FTP (ProFTPD)"                     "Servidor FTP (ProFTPD)"
 check_infra_service "asterisk"             "Central PABX IP / VoIP (Asterisk)"          "PABX VoIP (Asterisk)"
 check_infra_service "unifi"                "Controladora Wi-Fi Ubiquiti UniFi"          "Controladora UniFi"
+if [[ "$(get_service_status_plain unifi)" != "Não instalado" ]] || [[ -d /usr/lib/unifi || -d /var/lib/unifi ]]; then
+    UNIFI_DATA_DIR=""
+    for uf_dd in /var/lib/unifi /usr/lib/unifi/data; do
+        if [[ -d "$uf_dd" ]]; then
+            UNIFI_DATA_DIR="$uf_dd"
+            break
+        fi
+    done
+    UNIFI_SYS_PROP=""
+    for uf_sp in /var/lib/unifi/system.properties /usr/lib/unifi/data/system.properties; do
+        if [[ -r "$uf_sp" ]]; then
+            UNIFI_SYS_PROP="$uf_sp"
+            break
+        fi
+    done
+    if [[ -n "$UNIFI_DATA_DIR" ]]; then
+        UF_SZ=$(safe_du "$UNIFI_DATA_DIR")
+        echo -e "      ├─ ${BOLD}Dados UniFi:${NC}        ${FG_CYAN}${UNIFI_DATA_DIR}${NC} (Tamanho: ${FG_YELLOW}${UF_SZ}${NC})"
+    fi
+    if [[ -n "$UNIFI_SYS_PROP" ]]; then
+        UF_HTTP=$(awk -F'=' '/^[ \t]*unifi\.http\.port[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' "$UNIFI_SYS_PROP" 2>/dev/null | tail -n 1 || true)
+        UF_HTTPS=$(awk -F'=' '/^[ \t]*unifi\.https\.port[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' "$UNIFI_SYS_PROP" 2>/dev/null | tail -n 1 || true)
+        UF_STUN=$(awk -F'=' '/^[ \t]*unifi\.stun\.port[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' "$UNIFI_SYS_PROP" 2>/dev/null | tail -n 1 || true)
+        UF_PORTAL=$(awk -F'=' '/^[ \t]*portal\.http\.port[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' "$UNIFI_SYS_PROP" 2>/dev/null | tail -n 1 || true)
+        UF_MONGOLOCAL=$(awk -F'=' '/^[ \t]*db\.mongo\.local[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' "$UNIFI_SYS_PROP" 2>/dev/null | tail -n 1 || true)
+        echo -e "      ├─ ${BOLD}Portas / Config:${NC}    Inform=${FG_CYAN}${UF_HTTP:-8080}${NC} | Web/HTTPS=${FG_GREEN}${UF_HTTPS:-8443}${NC} | STUN=${UF_STUN:-3478}${UF_PORTAL:+ | Portal=${UF_PORTAL}} | Mongo Local=${UF_MONGOLOCAL:-true}"
+    fi
+    UF_BKP_DIR=""
+    for uf_bd in /var/lib/unifi/backup/autobackup /usr/lib/unifi/data/backup/autobackup; do
+        if [[ -d "$uf_bd" ]]; then
+            UF_BKP_DIR="$uf_bd"
+            break
+        fi
+    done
+    if [[ -n "$UF_BKP_DIR" ]]; then
+        UF_UNF_COUNT=$(find "$UF_BKP_DIR" -maxdepth 1 -type f -name "*.unf" 2>/dev/null | wc -l | trim_ws)
+        UF_LAST_LINE=$(find "$UF_BKP_DIR" -maxdepth 1 -type f -name "*.unf" -printf '%T@|%p\n' 2>/dev/null | sort -t'|' -k1,1rn | head -n 1 || true)
+        if [[ -n "$UF_LAST_LINE" ]]; then
+            UF_LAST_EP="${UF_LAST_LINE%%|*}"
+            UF_LAST_EP="${UF_LAST_EP%%.*}"
+            UF_LAST_FILE=$(basename "${UF_LAST_LINE#*|}")
+            UF_LAST_DT=$(date -d "@$UF_LAST_EP" '+%d/%m/%Y %H:%M' 2>/dev/null || echo "N/A")
+            UF_AGE_DAYS=$(( ( $(date +%s) - UF_LAST_EP ) / 86400 ))
+            (( UF_AGE_DAYS < 0 )) && UF_AGE_DAYS=0
+            echo -e "      └─ ${BOLD}Autobackups (.unf):${NC} ${FG_GREEN}${UF_UNF_COUNT} arquivo(s)${NC} em ${DIM}${UF_BKP_DIR}${NC} (Último: ${FG_YELLOW}${UF_LAST_FILE}${NC} em ${UF_LAST_DT}, há ${UF_AGE_DAYS} dia(s))"
+            if (( UF_AGE_DAYS > 14 )); then
+                add_alert "Autobackup do UniFi Controller está desatualizado (último .unf há ${UF_AGE_DAYS} dias em ${UF_BKP_DIR})."
+            fi
+        else
+            echo -e "      └─ ${BOLD}Autobackups (.unf):${NC} ${FG_RED}0 arquivo(s) .unf encontrados em ${UF_BKP_DIR}${NC}"
+            add_alert "Nenhum arquivo de autobackup (.unf) do UniFi Controller foi encontrado em ${UF_BKP_DIR}."
+        fi
+    fi
+fi
 check_infra_service "gitlab-runsvdir"      "Servidor DevOps GitLab Omnibus"             "Servidor GitLab"
 check_infra_service "gitea"                "Servidor Git Gitea"                         "Servidor Git (Gitea)"
 check_infra_service "jenkins"              "Servidor CI/CD Jenkins"                     "Servidor CI/CD (Jenkins)"
