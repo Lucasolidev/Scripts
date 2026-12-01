@@ -1,8 +1,8 @@
 #!/bin/bash
 # ------------------------------------------------
-# Version: 3.2
+# Version: 3.3
 # ------------------------------------------------
-VERSION="3.2"
+VERSION="3.3"
 # ==============================================================================
 # AUDITORIA, VARREDURA E INVENTÁRIO 360° DO SERVIDOR LINUX (MULTI-DISTRO)
 # ==============================================================================
@@ -1577,6 +1577,29 @@ if command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1; then
     APACHE_MPM=$($APACHE_CTL -V 2>/dev/null | awk -F': ' '/Server MPM/ {print $2}' | trim_ws || true)
     [[ -n "$APACHE_MPM" ]] && log_item "Modo MPM" "${FG_CYAN}${APACHE_MPM}${NC}"
 
+    APACHE_TEST_OUT=$(timeout 4 "$APACHE_CTL" -t 2>&1 || true)
+    if echo "$APACHE_TEST_OUT" | grep -qi "Syntax OK"; then
+        log_item "Sintaxe Config" "${FG_GREEN}OK (Syntax OK)${NC}"
+    elif [[ -n "$APACHE_TEST_OUT" ]]; then
+        AP_ERR_LINE=$(echo "$APACHE_TEST_OUT" | grep -viE "^AH00558|Could not reliably determine" | head -n 1 | trim_ws || true)
+        if [[ -n "$AP_ERR_LINE" ]]; then
+            log_warning "Teste de sintaxe Apache reportou problema: ${AP_ERR_LINE}"
+            add_critical_alert "Configuração do Apache com erro de sintaxe (${APACHE_CTL} -t: ${AP_ERR_LINE})."
+        fi
+    fi
+
+    AP_TOKENS=$(grep -RhiE "^[[:space:]]*ServerTokens[[:space:]]+" /etc/apache2/conf-enabled/ /etc/apache2/apache2.conf /etc/httpd/conf/ /etc/httpd/conf.d/ 2>/dev/null | awk '{print $2}' | tail -n 1 || true)
+    AP_SIG=$(grep -RhiE "^[[:space:]]*ServerSignature[[:space:]]+" /etc/apache2/conf-enabled/ /etc/apache2/apache2.conf /etc/httpd/conf/ /etc/httpd/conf.d/ 2>/dev/null | awk '{print $2}' | tail -n 1 || true)
+    log_item "Hardening HTTP" "ServerTokens=${FG_CYAN}${AP_TOKENS:-Padrão(OS)}${NC} | ServerSignature=${FG_CYAN}${AP_SIG:-Padrão(Off)}${NC}"
+    if [[ "${AP_TOKENS,,}" == "full" ]]; then
+        add_alert "Apache configurado com 'ServerTokens Full' (expõe versão completa e módulos no cabeçalho HTTP)."
+    fi
+    AP_OLD_TLS=$(grep -RhiE "^[[:space:]]*SSLProtocol[[:space:]]+" /etc/apache2/ /etc/httpd/ 2>/dev/null | grep -E "(^|[[:space:]+])(SSLv2|SSLv3|TLSv1(\.0|\.1)?)\b" | grep -vE "-(SSLv2|SSLv3|TLSv1(\.0|\.1)?)\b" | head -n 1 | trim_ws || true)
+    if [[ -n "$AP_OLD_TLS" ]]; then
+        log_warning "Protocolo SSL/TLS legado detectado no Apache: ${AP_OLD_TLS}"
+        add_alert "Apache possui protocolo TLS legado habilitado (${AP_OLD_TLS}) — recomendado manter apenas TLSv1.2/TLSv1.3."
+    fi
+
     APACHE_MODS=$($APACHE_CTL -M 2>/dev/null | awk '/_module/ {sub(/_module/,"",$1); print $1}' | sort -u | trim_ws || true)
     echo -e "    • ${BOLD}Módulos Ativos:${NC} ${DIM}${APACHE_MODS:-Não foi possível listar}${NC}"
 
@@ -1686,6 +1709,28 @@ if command -v nginx >/dev/null 2>&1; then
     add_unique_item RESUMO_APPS_VERSOES "Nginx:${NGINX_CLEAN_VER:-$NGINX_VER}"
     if [[ "$(get_service_status_plain nginx)" == "Ativo" ]]; then
         add_role "Web Server / Proxy Nginx (${NGINX_CLEAN_VER:-$NGINX_VER})"
+    fi
+
+    if (( IS_ROOT == 1 )); then
+        NGINX_TEST_OUT=$(timeout 4 nginx -t 2>&1 || true)
+        if echo "$NGINX_TEST_OUT" | grep -qi "syntax is ok"; then
+            log_item "Sintaxe Config" "${FG_GREEN}OK (syntax is ok)${NC}"
+        elif [[ -n "$NGINX_TEST_OUT" ]]; then
+            NG_ERR_LINE=$(echo "$NGINX_TEST_OUT" | grep -iE "emerg|error|failed" | head -n 1 | trim_ws || true)
+            if [[ -n "$NG_ERR_LINE" ]]; then
+                log_warning "Teste de sintaxe Nginx falhou: ${NG_ERR_LINE}"
+                add_critical_alert "Configuração do Nginx com erro de sintaxe (nginx -t: ${NG_ERR_LINE})."
+            fi
+        fi
+    fi
+
+    NG_TOKENS=$(grep -RhiE "^[[:space:]]*server_tokens[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ 2>/dev/null | awk '{gsub(/;/,"",$2); print $2}' | tail -n 1 || true)
+    NG_MAXBODY=$(grep -RhiE "^[[:space:]]*client_max_body_size[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ /etc/nginx/sites-enabled/ 2>/dev/null | awk '{gsub(/;/,"",$2); print $2}' | tail -n 1 || true)
+    log_item "Hardening / Limites" "server_tokens=${FG_CYAN}${NG_TOKENS:-on (padrão)}${NC} | client_max_body_size=${FG_CYAN}${NG_MAXBODY:-1m (padrão)}${NC}"
+    NG_OLD_TLS=$(grep -RhiE "^[[:space:]]*ssl_protocols[[:space:]]+" /etc/nginx/ 2>/dev/null | grep -E "\b(SSLv2|SSLv3|TLSv1|TLSv1\.1)\b" | head -n 1 | trim_ws || true)
+    if [[ -n "$NG_OLD_TLS" ]]; then
+        log_warning "Protocolo SSL/TLS legado detectado no Nginx: ${NG_OLD_TLS}"
+        add_alert "Nginx possui protocolo TLS legado habilitado (${NG_OLD_TLS}) — recomendado manter apenas TLSv1.2/TLSv1.3."
     fi
 
     echo -e "\n    ${BOLD}Server Blocks / Domínios Configurados no Nginx:${NC}"
@@ -2344,14 +2389,34 @@ audit_nextcloud_dir() {
     [[ -n "$nc_domains" || -n "$nc_url" ]] && echo -e "      ├─ ${BOLD}Domínios Confiáveis:${NC}   ${FG_YELLOW}${nc_domains:-N/A}${NC}${nc_url:+ (URL CLI: ${FG_CYAN}${nc_url}${NC})}"
     [[ -n "$nc_proxies" ]] && echo -e "      ├─ ${BOLD}Trusted Proxies:${NC}       ${FG_CYAN}${nc_proxies}${NC}"
     [[ -n "$nc_dbtype" || -n "$nc_dbname" ]] && echo -e "      ├─ ${BOLD}Banco Configurado:${NC}     Tipo: ${FG_YELLOW}${nc_dbtype:-N/A}${NC} | Base: ${FG_CYAN}${nc_dbname:-N/A}${NC} | Host: ${nc_dbhost:-localhost} | Usuário: ${nc_dbuser:-N/A}"
-    [[ -n "$nc_mem_local" || -n "$nc_mem_lock" ]] && echo -e "      ├─ ${BOLD}Cache / Memcache:${NC}      Local: ${FG_CYAN}${nc_mem_local:-Não configurado}${NC} | Locking: ${FG_CYAN}${nc_mem_lock:-Não configurado}${NC}"
+    local nc_redis_host=""
+    if [[ -r "$cfg_file" ]]; then
+        nc_redis_host=$(awk '
+            /['"'"'"]redis['"'"'"]\s*=>/ { in_r=1; next }
+            in_r && /\)/ { in_r=0 }
+            in_r && /['"'"'"]host['"'"'"]\s*=>/ {
+                split($0, a, "=>"); v=a[2]; gsub(/^[ \t'"'"'"]+|[ \t'"'"'",\r]+$/, "", v); print v; exit
+            }
+        ' "$cfg_file" 2>/dev/null || true)
+    fi
+    [[ -n "$nc_mem_local" || -n "$nc_mem_lock" || -n "$nc_redis_host" ]] && echo -e "      ├─ ${BOLD}Cache / Redis:${NC}         Local: ${FG_CYAN}${nc_mem_local:-Não configurado}${NC} | Locking: ${FG_CYAN}${nc_mem_lock:-Não configurado}${NC}${nc_redis_host:+ | Redis: ${FG_GREEN}${nc_redis_host}${NC}}"
+
+    local nc_custom_apps=0
+    if [[ -d "${app_dir}/custom_apps" ]]; then
+        nc_custom_apps=$(find "${app_dir}/custom_apps" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | trim_ws)
+        echo -e "      ├─ ${BOLD}Apps Customizados:${NC}     ${FG_CYAN}${nc_custom_apps} app(s)${NC} em ${app_dir}/custom_apps"
+    fi
 
     # Verifica Cron / Background Job do Nextcloud
     local nc_cron_status="${FG_YELLOW}Não identificado em crontabs/timers (pode estar em modo AJAX)${NC}"
-    if grep -Rqs "cron\.php" /var/spool/cron/crontabs/ /var/spool/cron/ /etc/crontab /etc/cron.d/ 2>/dev/null; then
+    if [[ "$install_type" == *"Snap"* ]]; then
+        nc_cron_status="${FG_GREEN}Gerenciado internamente pelo Snap${NC}"
+    elif grep -Rqs "cron\.php" /var/spool/cron/crontabs/ /var/spool/cron/ /etc/crontab /etc/cron.d/ 2>/dev/null; then
         nc_cron_status="${FG_GREEN}Ativo via Crontab (cron.php)${NC}"
     elif command -v systemctl >/dev/null 2>&1 && systemctl list-timers --all 2>/dev/null | grep -qiE "nextcloud"; then
         nc_cron_status="${FG_GREEN}Ativo via Systemd Timer${NC}"
+    else
+        add_alert "Nextcloud em ${app_dir} sem agendamento de cron.php detectado (modo AJAX reduz performance)."
     fi
     echo -e "      └─ ${BOLD}Background Jobs (Cron):${NC} ${nc_cron_status}"
 
@@ -2422,6 +2487,82 @@ audit_mediawiki_dir() {
     FOUND_APPS=$((FOUND_APPS + 1))
 }
 
+audit_glpi_dir() {
+    local app_dir="$1" def_file="$2"
+    mark_app_audited "$app_dir" || return 0
+
+    local glpi_v="" glpi_vf="" glpi_db_cfg="" glpi_dbhost="" glpi_dbname="" glpi_dbuser="" glpi_files_dir="" glpi_files_sz="" glpi_plugins="" glpi_plug_count=0 glpi_cron_st=""
+    if [[ -d "${app_dir}/version" ]]; then
+        glpi_vf=$(find "${app_dir}/version" -maxdepth 1 -type f 2>/dev/null | head -n 1 || true)
+        [[ -n "$glpi_vf" ]] && glpi_v=$(basename "$glpi_vf")
+    fi
+    if [[ -z "$glpi_v" && -r "$def_file" ]]; then
+        glpi_v=$(grep -E "define\([[:space:]]*['\"]GLPI_VERSION['\"]" "$def_file" 2>/dev/null | sed -E "s/.*['\"]GLPI_VERSION['\"][[:space:]]*,[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | head -n 1 || true)
+    fi
+    [[ -z "$glpi_v" ]] && glpi_v="Detectado"
+
+    for cand_db in "${app_dir}/config/config_db.php" /etc/glpi/config_db.php; do
+        if [[ -r "$cand_db" ]]; then
+            glpi_db_cfg="$cand_db"
+            break
+        fi
+    done
+    if [[ -n "$glpi_db_cfg" ]]; then
+        glpi_dbhost=$(grep -E "\\\$dbhost[[:space:]]*=" "$glpi_db_cfg" 2>/dev/null | sed -E "s/.*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | head -n 1 || true)
+        glpi_dbname=$(grep -E "\\\$dbdefault[[:space:]]*=" "$glpi_db_cfg" 2>/dev/null | sed -E "s/.*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | head -n 1 || true)
+        glpi_dbuser=$(grep -E "\\\$dbuser[[:space:]]*=" "$glpi_db_cfg" 2>/dev/null | sed -E "s/.*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | head -n 1 || true)
+    fi
+
+    for cand_f in /var/lib/glpi "${app_dir}/files"; do
+        if [[ -d "$cand_f" ]]; then
+            glpi_files_dir="$cand_f"
+            glpi_files_sz=$(safe_du "$cand_f")
+            break
+        fi
+    done
+
+    local plug_list=""
+    for p_dir in "${app_dir}/plugins" "${app_dir}/marketplace"; do
+        if [[ -d "$p_dir" ]]; then
+            while IFS= read -r p_sub; do
+                [[ -d "$p_sub" ]] || continue
+                glpi_plug_count=$((glpi_plug_count + 1))
+                plug_list="${plug_list:+${plug_list}, }$(basename "$p_sub")"
+            done < <(find "$p_dir" -mindepth 1 -maxdepth 1 -type d ! -name ".*" 2>/dev/null | sort || true)
+        fi
+    done
+    glpi_plugins="$plug_list"
+
+    echo -e "    • ${FG_GREEN}${BOLD}GLPI v${glpi_v}${NC} -> Caminho: ${FG_CYAN}${app_dir}${NC}"
+    [[ -n "$glpi_dbname" || -n "$glpi_dbhost" ]] && echo -e "      ├─ ${BOLD}Banco Configurado:${NC}     Base: ${FG_CYAN}${glpi_dbname:-N/A}${NC} | Host: ${glpi_dbhost:-localhost} | Usuário: ${glpi_dbuser:-N/A} ${DIM}(${glpi_db_cfg})${NC}"
+    [[ -n "$glpi_files_dir" ]] && echo -e "      ├─ ${BOLD}Arquivos / Anexos:${NC}     ${FG_GREEN}${glpi_files_dir}${NC} (Tamanho: ${FG_YELLOW}${glpi_files_sz:-N/A}${NC})"
+    if (( glpi_plug_count > 0 )); then
+        echo -e "      ├─ ${BOLD}Plugins (${glpi_plug_count}):${NC}           ${DIM}${glpi_plugins:0:110}${NC}"
+    fi
+    if [[ -f "${app_dir}/install/install.php" ]]; then
+        echo -e "      ├─ ${BOLD}Segurança (install/):${NC}  ${FG_RED}${BOLD}install/install.php PRESENTE — remover após instalação!${NC}"
+        add_critical_alert "GLPI em ${app_dir} ainda mantém 'install/install.php' no disco (risco de segurança)."
+    fi
+
+    if grep -Rqs "front/cron\.php" /var/spool/cron/crontabs/ /var/spool/cron/ /etc/crontab /etc/cron.d/ 2>/dev/null; then
+        glpi_cron_st="${FG_GREEN}Ativo via Crontab (front/cron.php)${NC}"
+    elif command -v systemctl >/dev/null 2>&1 && systemctl list-timers --all 2>/dev/null | grep -qiE "glpi"; then
+        glpi_cron_st="${FG_GREEN}Ativo via Systemd Timer${NC}"
+    else
+        glpi_cron_st="${FG_YELLOW}Não identificado em crontabs/timers${NC}"
+        add_alert "GLPI em ${app_dir} sem agendamento de front/cron.php detectado (ações automáticas/notificações podem falhar)."
+    fi
+    echo -e "      └─ ${BOLD}Ações Automáticas:${NC}     ${glpi_cron_st}"
+
+    if [[ "$glpi_v" =~ ^([0-9])\. ]]; then
+        add_alert "GLPI v${glpi_v} em ${app_dir} está em versão End-of-Life (Recomendado: GLPI 10.x+)."
+    fi
+    add_role "Sistema GLPI (${glpi_v})"
+    add_unique_item RESUMO_APPS_VERSOES "GLPI:${glpi_v}"
+    add_unique_item RESUMO_SITES_DETECTADOS "GLPI v${glpi_v}: ${app_dir}${glpi_dbname:+ (Banco: $glpi_dbname)}"
+    FOUND_APPS=$((FOUND_APPS + 1))
+}
+
 # Verifica instalação do Nextcloud via Pacote SNAP (/var/snap/nextcloud)
 if [[ -d /var/snap/nextcloud/current ]] || [[ -f /snap/nextcloud/current/htdocs/version.php ]]; then
     SNAP_NC_VER_FILE="/snap/nextcloud/current/htdocs/version.php"
@@ -2457,6 +2598,10 @@ if (( ${#SCAN_DIRS[@]} > 0 )); then
         J_DB=""
         [[ -f "${APP_DIR}/configuration.php" ]] && J_DB=$(grep -E "public\s+\\\$db\s*=" "${APP_DIR}/configuration.php" 2>/dev/null | cut -d"'" -f2 || true)
         echo -e "    • ${FG_GREEN}${BOLD}Joomla v${J_VER_EXACT:-Detectado}${NC} -> Caminho: ${FG_CYAN}${APP_DIR}${NC}${J_DB:+ (Banco: ${FG_YELLOW}${J_DB}${NC})}"
+        if [[ -d "${APP_DIR}/components" ]]; then
+            J_COMP_CNT=$(find "${APP_DIR}/components" -mindepth 1 -maxdepth 1 -type d -name "com_*" 2>/dev/null | wc -l | trim_ws)
+            echo -e "      └─ ${BOLD}Componentes Joomla:${NC} ${DIM}${J_COMP_CNT} componente(s) em components/${NC}"
+        fi
         if [[ "$J_VER_EXACT" =~ ^([1-4])\. ]]; then
             add_alert "Joomla v${J_VER_EXACT} em ${APP_DIR} está em ramo legado/End-of-Life (Recomendado: Joomla 5.x+)."
         fi
@@ -2473,8 +2618,20 @@ if (( ${#SCAN_DIRS[@]} > 0 )); then
         mark_app_audited "$APP_DIR" || continue
         WP_VER=$(grep "^\$wp_version\s*=" "$wp_ver_file" 2>/dev/null | cut -d"'" -f2 || true)
         WP_DB=""
-        [[ -f "${APP_DIR}/wp-config.php" ]] && WP_DB=$(grep -E "define\(\s*'DB_NAME'" "${APP_DIR}/wp-config.php" 2>/dev/null | cut -d"'" -f4 || true)
-        echo -e "    • ${FG_GREEN}${BOLD}WordPress v${WP_VER:-Detectado}${NC} -> Caminho: ${FG_CYAN}${APP_DIR}${NC}${WP_DB:+ (Banco: ${FG_YELLOW}${WP_DB}${NC})}"
+        WP_DEBUG_ON=0
+        if [[ -r "${APP_DIR}/wp-config.php" ]]; then
+            WP_DB=$(grep -E "define\(\s*'DB_NAME'" "${APP_DIR}/wp-config.php" 2>/dev/null | cut -d"'" -f4 || true)
+            if grep -qiE "define\([[:space:]]*['\"]WP_DEBUG['\"][[:space:]]*,[[:space:]]*true" "${APP_DIR}/wp-config.php" 2>/dev/null; then
+                WP_DEBUG_ON=1
+            fi
+        fi
+        WP_PLUG_CNT=0
+        [[ -d "${APP_DIR}/wp-content/plugins" ]] && WP_PLUG_CNT=$(find "${APP_DIR}/wp-content/plugins" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | trim_ws)
+        echo -e "    • ${FG_GREEN}${BOLD}WordPress v${WP_VER:-Detectado}${NC} -> Caminho: ${FG_CYAN}${APP_DIR}${NC}${WP_DB:+ (Banco: ${FG_YELLOW}${WP_DB}${NC})} ${DIM}(Plugins: ${WP_PLUG_CNT})${NC}"
+        if (( WP_DEBUG_ON == 1 )); then
+            echo -e "      └─ ${FG_YELLOW}WP_DEBUG está ATIVO (true) em wp-config.php!${NC}"
+            add_alert "WordPress em ${APP_DIR} está com WP_DEBUG ativo (true) em produção."
+        fi
         if [[ "$WP_VER" =~ ^([1-5])\. ]]; then
             add_alert "WordPress v${WP_VER} em ${APP_DIR} está em ramo legado (< 6.x) — verificar atualizações de segurança."
         fi
@@ -2567,16 +2724,7 @@ if (( ${#SCAN_DIRS[@]} > 0 )); then
             */inc/define.php)
                 if grep -q "GLPI_VERSION" "$special_marker" 2>/dev/null; then
                     APP_DIR=$(dirname "$(dirname "$special_marker")")
-                    mark_app_audited "$APP_DIR" || continue
-                    GLPI_V=$(grep -E "define\('GLPI_VERSION'" "$special_marker" 2>/dev/null | cut -d"'" -f4 || echo "Detectado")
-                    echo -e "    • ${FG_GREEN}${BOLD}GLPI v${GLPI_V}${NC} -> Caminho: ${FG_CYAN}${APP_DIR}${NC}"
-                    if [[ "$GLPI_V" =~ ^([0-9])\. ]]; then
-                        add_alert "GLPI v${GLPI_V} em ${APP_DIR} está em versão End-of-Life (Recomendado: GLPI 10.x+)."
-                    fi
-                    add_role "Sistema GLPI (${GLPI_V})"
-                    add_unique_item RESUMO_APPS_VERSOES "GLPI:${GLPI_V}"
-                    add_unique_item RESUMO_SITES_DETECTADOS "GLPI ${GLPI_V}: ${APP_DIR}"
-                    FOUND_APPS=$((FOUND_APPS + 1))
+                    audit_glpi_dir "$APP_DIR" "$special_marker"
                 fi
                 ;;
             */zabbix.php)
@@ -3186,9 +3334,29 @@ check_infra_service "kea-dhcp4-server"     "Servidor DHCP ISC Kea"              
 check_infra_service "freeradius"           "Servidor FreeRADIUS (Debian/Ubuntu)"        "Autenticação RADIUS"
 check_infra_service "radiusd"              "Servidor FreeRADIUS (RHEL/CentOS)"          "Autenticação RADIUS"
 check_infra_service "postfix"              "Servidor de E-mail / Relay SMTP (Postfix)"  "Servidor/Relay SMTP (Postfix)"
+if command -v postconf >/dev/null 2>&1 && { [[ "$(get_service_status_plain postfix)" != "Não instalado" ]] || pgrep -x master >/dev/null 2>&1; }; then
+    PF_HOST=$(postconf -h myhostname 2>/dev/null || true)
+    PF_RELAY=$(postconf -h relayhost 2>/dev/null || true)
+    PF_IFACE=$(postconf -h inet_interfaces 2>/dev/null || true)
+    PF_QUEUE=0
+    if command -v postqueue >/dev/null 2>&1; then
+        PF_QUEUE=$(timeout 3 postqueue -p 2>/dev/null | awk '/^[0-9A-F]{6,}/ {c++} END {print c+0}' || echo 0)
+    fi
+    echo -e "      └─ ${BOLD}Config Postfix:${NC} Host=${FG_CYAN}${PF_HOST:-N/A}${NC} | Interfaces=${PF_IFACE:-N/A}${PF_RELAY:+ | Relay=${FG_YELLOW}${PF_RELAY}${NC}} | Fila=${FG_GREEN}${PF_QUEUE} msg(s)${NC}"
+    if [[ "$PF_QUEUE" =~ ^[0-9]+$ ]] && (( PF_QUEUE > 20 )); then
+        add_alert "Fila do Postfix com ${PF_QUEUE} e-mails retidos (verifique postqueue -p)."
+    fi
+fi
 check_infra_service "exim4"                "Servidor de E-mail SMTP (Exim4)"            "Servidor SMTP (Exim4)"
 check_infra_service "dovecot"              "Servidor IMAP/POP3 (Dovecot)"               "Servidor IMAP/POP3"
 check_infra_service "zabbix-server"        "Zabbix Server (Central de Monitoramento)"   "Zabbix Server"
+if [[ -r /etc/zabbix/zabbix_server.conf ]] && { [[ "$(get_service_status_plain zabbix-server)" != "Não instalado" ]] || pgrep -x zabbix_server >/dev/null 2>&1; }; then
+    ZS_DBHOST=$(awk -F'=' '/^[ \t]*DBHost[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' /etc/zabbix/zabbix_server.conf 2>/dev/null | tail -n 1 || true)
+    ZS_DBNAME=$(awk -F'=' '/^[ \t]*DBName[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' /etc/zabbix/zabbix_server.conf 2>/dev/null | tail -n 1 || true)
+    ZS_CACHE=$(awk -F'=' '/^[ \t]*CacheSize[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' /etc/zabbix/zabbix_server.conf 2>/dev/null | tail -n 1 || true)
+    ZS_POLLERS=$(awk -F'=' '/^[ \t]*StartPollers[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' /etc/zabbix/zabbix_server.conf 2>/dev/null | tail -n 1 || true)
+    echo -e "      └─ ${BOLD}Config Zabbix Server:${NC} DB=${FG_CYAN}${ZS_DBNAME:-zabbix}${NC} (Host: ${ZS_DBHOST:-localhost})${ZS_CACHE:+ | CacheSize=${FG_YELLOW}${ZS_CACHE}${NC}}${ZS_POLLERS:+ | Pollers=${ZS_POLLERS}}"
+fi
 check_infra_service "zabbix-proxy"         "Zabbix Proxy (Coletor Remoto)"              "Zabbix Proxy"
 if [[ -r /etc/zabbix/zabbix_proxy.conf ]] && { [[ "$(get_service_status_plain zabbix-proxy)" != "Não instalado" ]] || pgrep -x zabbix_proxy >/dev/null 2>&1; }; then
     ZP_MODE_RAW=$(awk -F'=' '/^[ \t]*ProxyMode[ \t]*=/ {gsub(/[ \t\r]/,"",$2); print $2}' /etc/zabbix/zabbix_proxy.conf 2>/dev/null | tail -n 1 || true)
@@ -3482,7 +3650,7 @@ print_header "5. BANCOS DE DADOS (QUAIS, VERSÕES, DATADIR, TAMANHO E BASES EXIS
 DB_ANY_FOUND=0
 
 # 5.1 - MariaDB / MySQL
-if command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || [[ -d /var/lib/mysql ]]; then
+if command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || [[ -d /var/lib/mysql || -d /var/lib/mariadb ]]; then
     DB_ANY_FOUND=1
     DB_BIN=$(command -v mariadb || command -v mysql || echo "")
     DB_VER="Instalado"
@@ -3501,7 +3669,22 @@ if command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || [[ 
         fi
     done
 
-    MYSQL_DATADIR="/var/lib/mysql"
+    MYSQL_DATADIR=""
+    if (( IS_ROOT == 1 )) && [[ -n "$DB_BIN" ]] && [[ "$(get_service_status_plain "$DB_SVC")" == "Ativo" ]]; then
+        MYSQL_DATADIR=$($DB_BIN --batch --skip-column-names -e "SELECT @@datadir;" 2>/dev/null | head -n 1 | sed 's|/$||' || true)
+    fi
+    if [[ -z "$MYSQL_DATADIR" || ! -d "$MYSQL_DATADIR" ]]; then
+        CFG_DATADIR=$( (grep -RhE "^\s*datadir\s*=" /etc/mysql/ /etc/my.cnf /etc/my.cnf.d/ 2>/dev/null || true) | tail -n 1 | cut -d'=' -f2 | trim_ws | sed 's|/$||' || true )
+        [[ -n "$CFG_DATADIR" && -d "$CFG_DATADIR" ]] && MYSQL_DATADIR="$CFG_DATADIR"
+    fi
+    if [[ -z "$MYSQL_DATADIR" || ! -d "$MYSQL_DATADIR" ]]; then
+        if [[ -d /var/lib/mariadb ]]; then
+            MYSQL_DATADIR="/var/lib/mariadb"
+        else
+            MYSQL_DATADIR="/var/lib/mysql"
+        fi
+    fi
+
     MYSQL_SIZE="N/A"
     if [[ -d "$MYSQL_DATADIR" ]]; then
         MYSQL_SIZE=$(safe_du "$MYSQL_DATADIR")
@@ -3520,6 +3703,15 @@ if command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || [[ 
     fi
 
     if (( IS_ROOT == 1 )) && [[ -n "$DB_BIN" ]] && [[ "$(get_service_status_plain "$DB_SVC")" == "Ativo" ]]; then
+        MYSQL_TUNING=$($DB_BIN --batch --skip-column-names -e "SELECT CONCAT('BufferPool=', ROUND(@@innodb_buffer_pool_size/1024/1024), 'M | MaxConn=', @@max_connections);" 2>/dev/null | head -n 1 || true)
+        [[ -n "$MYSQL_TUNING" ]] && echo -e "    • ${BOLD}Parâmetros Ativos:${NC} ${FG_CYAN}${MYSQL_TUNING}${NC}"
+        MYSQL_REPL=$($DB_BIN --batch --skip-column-names -e "SHOW SLAVE STATUS\G" 2>/dev/null | grep -E "Slave_IO_Running:|Slave_SQL_Running:" | tr '\n' ' ' | trim_ws || true)
+        if [[ -n "$MYSQL_REPL" ]]; then
+            echo -e "    • ${BOLD}Replicação (Replica):${NC} ${FG_YELLOW}${MYSQL_REPL}${NC}"
+            if echo "$MYSQL_REPL" | grep -qi "No"; then
+                add_critical_alert "Replicação MariaDB/MySQL com falha (${MYSQL_REPL})!"
+            fi
+        fi
         MYSQL_DBS=$($DB_BIN --batch --skip-column-names -e "
             SELECT s.schema_name,
                    COUNT(t.table_name) AS total_tables,
@@ -3580,6 +3772,8 @@ if command -v psql >/dev/null 2>&1 || [[ -d /etc/postgresql ]] || [[ -d /var/lib
     fi
 
     if (( IS_ROOT == 1 )) && [[ "$(get_service_status_plain "$PG_SVC")" == "Ativo" ]] && id postgres >/dev/null 2>&1; then
+        PG_TUNING=$(runuser -u postgres -- psql -Atc "SELECT 'Listen=' || current_setting('listen_addresses') || ' | Port=' || current_setting('port') || ' | MaxConn=' || current_setting('max_connections') || ' | SharedBuf=' || current_setting('shared_buffers');" 2>/dev/null | head -n 1 || true)
+        [[ -n "$PG_TUNING" ]] && echo -e "    • ${BOLD}Parâmetros Ativos:${NC} ${FG_CYAN}${PG_TUNING}${NC}"
         PG_DBS=$(runuser -u postgres -- psql -Atc "SELECT datname || '|' || pg_size_pretty(pg_database_size(datname)) FROM pg_database WHERE datistemplate = false AND datname != 'postgres' ORDER BY pg_database_size(datname) DESC;" 2>/dev/null || true)
         if [[ -n "$PG_DBS" ]]; then
             echo -e "    • ${BOLD}Bases de Dados Criadas no PostgreSQL:${NC}"
@@ -3589,6 +3783,13 @@ if command -v psql >/dev/null 2>&1 || [[ -d /etc/postgresql ]] || [[ -d /var/lib
             done <<< "$PG_DBS"
         fi
     fi
+    if (( IS_ROOT == 1 )); then
+        PG_HBA_TRUST=$(find /etc/postgresql /var/lib/pgsql /var/lib/postgresql -maxdepth 4 -name "pg_hba.conf" -exec grep -HnE "^[[:space:]]*host(ssl|nossl)?[[:space:]]+.*[[:space:]]+trust([[:space:]]|$)" {} + 2>/dev/null | head -n 3 || true)
+        if [[ -n "$PG_HBA_TRUST" ]]; then
+            log_warning "PostgreSQL pg_hba.conf possui regra de rede com autenticação 'trust' (sem senha)!"
+            add_alert "PostgreSQL pg_hba.conf permite acesso via rede ('host') com método 'trust' (sem senha)."
+        fi
+    fi
     echo -e ""
 fi
 
@@ -3596,22 +3797,58 @@ fi
 if command -v redis-server >/dev/null 2>&1 || command -v valkey-server >/dev/null 2>&1; then
     DB_ANY_FOUND=1
     REDIS_VER=$(redis-server --version 2>/dev/null | awk '{print $3}' || valkey-server --version 2>/dev/null | awk '{print $3}' || echo "Instalado")
+    REDIS_VER="${REDIS_VER#v=}"
+    REDIS_VER="${REDIS_VER#v}"
     REDIS_SVC="redis-server"
     [[ "$(get_service_status_plain redis-server)" == "Não instalado" && "$(get_service_status_plain redis)" != "Não instalado" ]] && REDIS_SVC="redis"
+    [[ "$(get_service_status_plain "$REDIS_SVC")" == "Não instalado" && "$(get_service_status_plain valkey-server)" != "Não instalado" ]] && REDIS_SVC="valkey-server"
     log_success "Redis / Valkey (${REDIS_SVC}): ${BOLD}${REDIS_VER}${NC} [$(get_service_status "$REDIS_SVC")]"
     add_unique_item RESUMO_APPS_VERSOES "Redis:${REDIS_VER}"
-    [[ "$(get_service_status_plain "$REDIS_SVC")" == "Ativo" ]] && add_unique_item RESUMO_BANCOS_ATIVOS "Host-Redis:Ativo"
+    [[ "$(get_service_status_plain "$REDIS_SVC")" == "Ativo" ]] && add_unique_item RESUMO_BANCOS_ATIVOS "Host-Redis:${REDIS_VER}"
+
+    for r_cfg in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf; do
+        if [[ -r "$r_cfg" ]]; then
+            R_BIND=$(awk '/^[ \t]*bind[ \t]+/ {$1=""; print $0}' "$r_cfg" 2>/dev/null | tail -n 1 | trim_ws || true)
+            R_MAXMEM=$(awk '/^[ \t]*maxmemory[ \t]+/ {print $2}' "$r_cfg" 2>/dev/null | tail -n 1 || true)
+            R_AOF=$(awk '/^[ \t]*appendonly[ \t]+/ {print $2}' "$r_cfg" 2>/dev/null | tail -n 1 || true)
+            R_PASS_SET="Não definida"
+            if grep -qE "^[[:space:]]*requirepass[[:space:]]+[^[:space:]]+" "$r_cfg" 2>/dev/null; then
+                R_PASS_SET="Configurada"
+            fi
+            echo -e "    • ${BOLD}Config Redis (${r_cfg}):${NC} Bind=${FG_CYAN}${R_BIND:-127.0.0.1}${NC} | Senha(requirepass)=${FG_YELLOW}${R_PASS_SET}${NC} | MaxMem=${R_MAXMEM:-Ilimitado} | AOF=${R_AOF:-no}"
+            if [[ "$R_PASS_SET" == "Não definida" && -n "$R_BIND" ]] && echo "$R_BIND" | grep -qE "(0\.0\.0\.0|::)"; then
+                add_critical_alert "Redis escutando em todas as interfaces (${R_BIND}) SEM senha (requirepass) configurada em ${r_cfg}!"
+            fi
+            break
+        fi
+    done
 fi
 
 for other_db in mongod mongodb firebird mssql-server elasticsearch rabbitmq-server memcached; do
     if command -v "$other_db" >/dev/null 2>&1 || [[ "$(get_service_status_plain "$other_db")" != "Não instalado" ]]; then
         DB_ANY_FOUND=1
         ODB_VER=$($other_db --version 2>/dev/null | head -n 1 || echo "Instalado")
+        if [[ "$other_db" == "mongod" ]]; then
+            ODB_SHORT=$(echo "$ODB_VER" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || echo "$ODB_VER")
+            ODB_VER="$ODB_SHORT"
+        fi
         log_success "Banco/Mensageria/Cache adicional: ${BOLD}${other_db}${NC} (${ODB_VER}) [$(get_service_status "$other_db")]"
         add_unique_item RESUMO_APPS_VERSOES "${other_db}:${ODB_VER}"
         if [[ "$(get_service_status_plain "$other_db")" == "Ativo" ]]; then
             add_role "Dados/Mensageria (${other_db})"
-            add_unique_item RESUMO_BANCOS_ATIVOS "Host-${other_db}:Ativo"
+            add_unique_item RESUMO_BANCOS_ATIVOS "Host-${other_db}:${ODB_VER}"
+        fi
+        if [[ "$other_db" == "mongod" && -r /etc/mongod.conf ]]; then
+            MG_BIND=$(awk -F':' '/^[ \t]*bindIp[ \t]*:/ {gsub(/[ \t\r"'\'']/,"",$2); print $2}' /etc/mongod.conf 2>/dev/null | head -n 1 || true)
+            MG_PORT=$(awk -F':' '/^[ \t]*port[ \t]*:/ {gsub(/[^0-9]/,"",$2); print $2}' /etc/mongod.conf 2>/dev/null | head -n 1 || true)
+            MG_DBPATH=$(awk -F':' '/^[ \t]*dbPath[ \t]*:/ {gsub(/^[ \t]+|[ \t\r"'\'']+$/,"",$2); print $2}' /etc/mongod.conf 2>/dev/null | head -n 1 || true)
+            MG_AUTH=$(awk -F':' '/^[ \t]*authorization[ \t]*:/ {gsub(/[ \t\r"'\'']/,"",$2); print $2}' /etc/mongod.conf 2>/dev/null | head -n 1 || true)
+            MG_SZ="N/A"
+            [[ -n "$MG_DBPATH" && -d "$MG_DBPATH" ]] && MG_SZ=$(safe_du "$MG_DBPATH")
+            echo -e "      └─ ${BOLD}Config MongoDB (/etc/mongod.conf):${NC} Bind=${FG_CYAN}${MG_BIND:-127.0.0.1}:${MG_PORT:-27017}${NC} | Auth=${FG_YELLOW}${MG_AUTH:-disabled}${NC} | dbPath=${MG_DBPATH:-N/A} (${MG_SZ})"
+            if [[ "${MG_AUTH,,}" != "enabled" && "$MG_BIND" == *"0.0.0.0"* ]]; then
+                add_critical_alert "MongoDB escutando em 0.0.0.0 SEM authorization habilitada em /etc/mongod.conf!"
+            fi
         fi
     fi
 done
