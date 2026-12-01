@@ -20,15 +20,15 @@ export DEBIAN_FRONTEND=noninteractive
 # ==============================================================================
 
 # 1.1 - PALETA DE CORES E ESTILOS (ANSI)
-readonly NC='\033[0m'
-readonly BOLD='\033[1m'
-readonly DIM='\033[2m'
+readonly NC=$'\033[0m'
+readonly BOLD=$'\033[1m'
+readonly DIM=$'\033[2m'
 
-readonly FG_CYAN='\033[36m'
-readonly FG_YELLOW='\033[33m'
-readonly FG_GREEN='\033[32m'
-readonly FG_RED='\033[31m'
-readonly FG_WHITE='\033[37m'
+readonly FG_CYAN=$'\033[36m'
+readonly FG_YELLOW=$'\033[33m'
+readonly FG_GREEN=$'\033[32m'
+readonly FG_RED=$'\033[31m'
+readonly FG_WHITE=$'\033[37m'
 
 readonly ARROW="❯"
 
