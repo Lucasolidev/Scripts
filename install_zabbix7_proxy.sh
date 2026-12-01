@@ -14,6 +14,8 @@ VERSION="1.2"
 set -Eeuo pipefail
 umask 077
 export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+export UCF_FORCE_CONFFOLD=1
 export LC_ALL=C.UTF-8
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -341,15 +343,34 @@ log_info "IP local detectado automaticamente para o Agente: ${FG_GREEN}${PROXY_I
 ETAPA="repositório e pacotes"
 print_header "REPOSITÓRIO E INSTALAÇÃO DE PACOTES"
 
+apt_nonint() {
+    apt-get \
+        -o DPkg::Lock::Timeout=120 \
+        -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" \
+        "$@" > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null
+}
+
+show_apt_log_tail() {
+    if [[ -s "${RUNTIME_DIR}/apt.log" ]]; then
+        log_warning "Últimas linhas da saída do APT/DPKG:"
+        tail -n 15 "${RUNTIME_DIR}/apt.log" | sed 's/^/    /'
+    fi
+}
+
 # Garante curl e ca-certificates antes do download HTTPS do repositório oficial
 if ! command -v curl >/dev/null 2>&1 || [[ ! -d /etc/ssl/certs ]]; then
     log_info "Instalando pré-requisitos de download HTTPS (curl e ca-certificates)..."
-    apt-get -o DPkg::Lock::Timeout=120 update > "${RUNTIME_DIR}/apt.log" 2>&1 || fatal "Falha ao atualizar catálogo APT inicial. Verifique rede e repositórios."
+    if ! apt_nonint update; then
+        show_apt_log_tail
+        fatal "Falha ao atualizar catálogo APT inicial. Verifique rede e repositórios."
+    fi
     for pre_pkg in curl ca-certificates; do
-        if apt-get -o DPkg::Lock::Timeout=120 install -y "$pre_pkg" > "${RUNTIME_DIR}/apt.log" 2>&1; then
+        if apt_nonint install -y "$pre_pkg"; then
             log_success "Pré-requisito '$pre_pkg' disponível."
             PACOTES_INSTALADOS+=("$pre_pkg")
         else
+            show_apt_log_tail
             fatal "Falha ao instalar pré-requisito essencial: '$pre_pkg'."
         fi
     done
@@ -362,7 +383,10 @@ case "$OS_VERSION" in
         REPO_URL="https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/${REPO_DEB}"
         log_info "Ramo Ubuntu 24.04 LTS (Noble): baixando repositório oficial Zabbix 7.0 LTS..."
         curl -fsSL "$REPO_URL" -o "${RUNTIME_DIR}/${REPO_DEB}" || fatal "Falha ao baixar repositório Zabbix 7.0 para Ubuntu 24.04."
-        dpkg -i "${RUNTIME_DIR}/${REPO_DEB}" > "${RUNTIME_DIR}/apt.log" 2>&1 || fatal "Falha ao registrar pacote de repositório Zabbix 7.0 (Ubuntu 24.04)."
+        if ! dpkg --force-confdef --force-confold -i "${RUNTIME_DIR}/${REPO_DEB}" > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null; then
+            show_apt_log_tail
+            fatal "Falha ao registrar pacote de repositório Zabbix 7.0 (Ubuntu 24.04)."
+        fi
         log_success "Repositório Zabbix 7.0 (Ubuntu 24.04) adicionado."
         ;;
     26.04)
@@ -370,14 +394,20 @@ case "$OS_VERSION" in
         REPO_URL="https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/${REPO_DEB}"
         log_info "Ramo Ubuntu 26.04 LTS (Resolute): baixando repositório oficial Zabbix 7.0 LTS..."
         curl -fsSL "$REPO_URL" -o "${RUNTIME_DIR}/${REPO_DEB}" || fatal "Falha ao baixar repositório Zabbix 7.0 para Ubuntu 26.04."
-        dpkg -i "${RUNTIME_DIR}/${REPO_DEB}" > "${RUNTIME_DIR}/apt.log" 2>&1 || fatal "Falha ao registrar pacote de repositório Zabbix 7.0 (Ubuntu 26.04)."
+        if ! dpkg --force-confdef --force-confold -i "${RUNTIME_DIR}/${REPO_DEB}" > "${RUNTIME_DIR}/apt.log" 2>&1 < /dev/null; then
+            show_apt_log_tail
+            fatal "Falha ao registrar pacote de repositório Zabbix 7.0 (Ubuntu 26.04)."
+        fi
         log_success "Repositório Zabbix 7.0 (Ubuntu 26.04) adicionado."
         ;;
 esac
 PACOTES_INSTALADOS+=("zabbix-release")
 
 log_info "Atualizando catálogo de pacotes..."
-apt-get -o DPkg::Lock::Timeout=120 update > "${RUNTIME_DIR}/apt.log" 2>&1 || fatal "Falha ao atualizar o catálogo de pacotes APT após adicionar o repositório Zabbix."
+if ! apt_nonint update; then
+    show_apt_log_tail
+    fatal "Falha ao atualizar o catálogo de pacotes APT após adicionar o repositório Zabbix."
+fi
 log_success "Catálogo de pacotes atualizado."
 
 PACOTES_ESSENCIAIS=(
@@ -397,17 +427,18 @@ PACOTES_OPCIONAIS=(
 
 for pkg in "${PACOTES_ESSENCIAIS[@]}"; do
     log_info "Instalando pacote essencial: ${pkg}..."
-    if apt-get -o DPkg::Lock::Timeout=120 install -y "$pkg" > "${RUNTIME_DIR}/apt.log" 2>&1; then
+    if apt_nonint install -y "$pkg"; then
         log_success "Pacote '${pkg}' instalado com sucesso."
         PACOTES_INSTALADOS+=("$pkg")
     else
-        fatal "Falha na instalação da dependência essencial '${pkg}'. Verifique ${RUNTIME_DIR}/apt.log ou /var/log/apt/term.log."
+        show_apt_log_tail
+        fatal "Falha na instalação da dependência essencial '${pkg}'. Verifique também /var/log/apt/term.log."
     fi
 done
 
 for pkg in "${PACOTES_OPCIONAIS[@]}"; do
     log_info "Instalando utilitário opcional: ${pkg}..."
-    if apt-get -o DPkg::Lock::Timeout=120 install -y "$pkg" > "${RUNTIME_DIR}/apt.log" 2>&1; then
+    if apt_nonint install -y "$pkg"; then
         log_success "Utilitário '${pkg}' instalado com sucesso."
         PACOTES_INSTALADOS+=("$pkg")
     else
