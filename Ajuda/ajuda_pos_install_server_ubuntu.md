@@ -181,6 +181,7 @@ As dependências essenciais são `locales`, `openssh-server`, `sudo`, `fail2ban`
 | `unzip` | Extrai e lista o conteúdo de arquivos ZIP. | Disponibiliza para manipulação manual de arquivos compactados. |
 | `p7zip-full` / `7zip` | Fornece ferramentas 7-Zip para compactar/extrair arquivos, incluindo o formato `.7z`. | Seleciona `p7zip-full` no Ubuntu 24.04 e `7zip` no Ubuntu 26.04. Não compacta backups automaticamente. |
 | `acl` | Fornece `getfacl` e `setfacl` para consultar/definir permissões adicionais por usuário ou grupo. | Disponibiliza para administração de permissões. Não aplica ACLs de aplicação web ou acesso amplo às pastas automaticamente. |
+| `cron` | Agendador clássico de tarefas (`crontab`, `/etc/cron.d`, `/etc/cron.daily`), ausente em instalações minimal do Ubuntu. | Instala o pacote e habilita/inicia o serviço `cron`, garantindo suporte a agendamentos tradicionais sem criar tarefas extras. |
 
 #### Pacotes instalados somente em condições específicas
 

@@ -10,7 +10,7 @@
 # O que este script faz (Descrição e Auditoria de Funções):
 # 1. Valida privilégios de execução (exige Root/Sudo) e captura logs de auditoria em /root e na Home.
 # 2. Atualiza os espelhos do APT e aplica patches de segurança do sistema (opcional).
-# 3. Instala utilitários vitais (curl, vim, ncdu, btop, htop, tmux, fail2ban, auditd, audispd-plugins, dnsutils, net-tools, unattended-upgrades, mtr, iperf3, nmap, tcpdump, iotop, jq, tree, rsync, unzip, p7zip, sysstat, acl).
+# 3. Instala utilitários vitais (curl, vim, ncdu, btop, htop, tmux, fail2ban, auditd, audispd-plugins, dnsutils, net-tools, unattended-upgrades, mtr, iperf3, nmap, tcpdump, iotop, jq, tree, rsync, unzip, p7zip, sysstat, acl, cron).
 # 4. Ajusta locales (en_US/pt_BR UTF-8), fuso horário (America/Sao_Paulo + NTP) e layout de teclado (ABNT2 + US-Intl).
 # 5. Aplica e verifica flags noexec,nosuid,nodev em /dev/shm (redução da execução direta, não isolamento de root).
 # 6. Configura aliases de produtividade e segurança no Shell (ll='ls -alFh', rm, cp, mv, df, free, ports, myip, update, clean, reload).
@@ -353,7 +353,7 @@ PACOTES_ESSENCIAIS=(locales openssh-server sudo fail2ban python3-systemd unatten
 if ! is_wsl && ! systemd-detect-virt --container --quiet; then
     PACOTES_ESSENCIAIS+=(auditd audispd-plugins)
 fi
-PACOTES_OPCIONAIS=(curl ncdu btop htop tmux dnsutils net-tools vim mtr-tiny iperf3 nmap tcpdump iotop jq tree rsync unzip "$PACOTE_7ZIP" sysstat acl)
+PACOTES_OPCIONAIS=(curl ncdu btop htop tmux dnsutils net-tools vim mtr-tiny iperf3 nmap tcpdump iotop jq tree rsync unzip "$PACOTE_7ZIP" sysstat acl cron)
 [[ "$CONFIGURAR_VIM" != S ]] || PACOTES_OPCIONAIS+=(git ca-certificates)
 if ! VIRT_TYPE=$(systemd-detect-virt 2>/dev/null); then VIRT_TYPE=none; fi
 case "$VIRT_TYPE" in kvm|qemu|bochs) PACOTES_OPCIONAIS+=(qemu-guest-agent) ;; vmware) PACOTES_OPCIONAIS+=(open-vm-tools) ;; esac
@@ -440,6 +440,9 @@ if [[ -f /etc/default/sysstat ]]; then
     sed 's/ENABLED="false"/ENABLED="true"/' /etc/default/sysstat > "$LOG_DIR/sysstat"
     install_config "$LOG_DIR/sysstat" /etc/default/sysstat
     systemctl enable --now sysstat || pendencia "Coleta sysstat não iniciou."
+fi
+if systemctl cat cron.service >/dev/null 2>&1; then
+    systemctl enable --now cron || pendencia "Serviço cron não iniciou."
 fi
 
 # ==============================================================================
