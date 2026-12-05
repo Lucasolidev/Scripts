@@ -1594,7 +1594,7 @@ if command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1; then
     if [[ "${AP_TOKENS,,}" == "full" ]]; then
         add_alert "Apache configurado com 'ServerTokens Full' (expõe versão completa e módulos no cabeçalho HTTP)."
     fi
-    AP_OLD_TLS=$(grep -RhiE "^[[:space:]]*SSLProtocol[[:space:]]+" /etc/apache2/ /etc/httpd/ 2>/dev/null | grep -E "(^|[[:space:]+])(SSLv2|SSLv3|TLSv1(\.0|\.1)?)\b" | grep -vE "-(SSLv2|SSLv3|TLSv1(\.0|\.1)?)\b" | head -n 1 | trim_ws || true)
+    AP_OLD_TLS=$(grep -RhiE "^[[:space:]]*SSLProtocol[[:space:]]+" /etc/apache2/apache2.conf /etc/apache2/conf-enabled/ /etc/apache2/mods-enabled/ /etc/apache2/sites-enabled/ /etc/httpd/conf/ /etc/httpd/conf.d/ 2>/dev/null | sed 's/#.*//' | grep -E "(^|[[:space:]+])(SSLv2|SSLv3|TLSv1(\.0|\.1)?)([[:space:]]|$)" | grep -vE "-(SSLv2|SSLv3|TLSv1(\.0|\.1)?)([[:space:]]|$)" | head -n 1 | trim_ws || true)
     if [[ -n "$AP_OLD_TLS" ]]; then
         log_warning "Protocolo SSL/TLS legado detectado no Apache: ${AP_OLD_TLS}"
         add_alert "Apache possui protocolo TLS legado habilitado (${AP_OLD_TLS}) — recomendado manter apenas TLSv1.2/TLSv1.3."
@@ -1724,10 +1724,10 @@ if command -v nginx >/dev/null 2>&1; then
         fi
     fi
 
-    NG_TOKENS=$(grep -RhiE "^[[:space:]]*server_tokens[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ 2>/dev/null | awk '{gsub(/;/,"",$2); print $2}' | tail -n 1 || true)
-    NG_MAXBODY=$(grep -RhiE "^[[:space:]]*client_max_body_size[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ /etc/nginx/sites-enabled/ 2>/dev/null | awk '{gsub(/;/,"",$2); print $2}' | tail -n 1 || true)
+    NG_TOKENS=$(grep -RhiE "^[[:space:]]*server_tokens[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ 2>/dev/null | sed 's/#.*//' | awk '{gsub(/;/,"",$2); print $2}' | tail -n 1 || true)
+    NG_MAXBODY=$(grep -RhiE "^[[:space:]]*client_max_body_size[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ /etc/nginx/sites-enabled/ 2>/dev/null | sed 's/#.*//' | awk '{gsub(/;/,"",$2); print $2}' | tail -n 1 || true)
     log_item "Hardening / Limites" "server_tokens=${FG_CYAN}${NG_TOKENS:-on (padrão)}${NC} | client_max_body_size=${FG_CYAN}${NG_MAXBODY:-1m (padrão)}${NC}"
-    NG_OLD_TLS=$(grep -RhiE "^[[:space:]]*ssl_protocols[[:space:]]+" /etc/nginx/ 2>/dev/null | grep -E "\b(SSLv2|SSLv3|TLSv1|TLSv1\.1)\b" | head -n 1 | trim_ws || true)
+    NG_OLD_TLS=$(grep -RhiE "^[[:space:]]*ssl_protocols[[:space:]]+" /etc/nginx/nginx.conf /etc/nginx/conf.d/ /etc/nginx/sites-enabled/ 2>/dev/null | sed 's/#.*//' | grep -E "(^|[[:space:]])(SSLv2|SSLv3|TLSv1|TLSv1\.0|TLSv1\.1)([[:space:];]|$)" | head -n 1 | trim_ws || true)
     if [[ -n "$NG_OLD_TLS" ]]; then
         log_warning "Protocolo SSL/TLS legado detectado no Nginx: ${NG_OLD_TLS}"
         add_alert "Nginx possui protocolo TLS legado habilitado (${NG_OLD_TLS}) — recomendado manter apenas TLSv1.2/TLSv1.3."
