@@ -1,8 +1,8 @@
 #!/bin/bash
 # ------------------------------------------------
-# Version: 3.3
+# Version: 3.4
 # ------------------------------------------------
-VERSION="3.3"
+VERSION="3.4"
 # ==============================================================================
 # AUDITORIA, VARREDURA E INVENTÁRIO 360° DO SERVIDOR LINUX (MULTI-DISTRO)
 # ==============================================================================
@@ -11,7 +11,7 @@ VERSION="3.3"
 #            1. Sistema Operacional (EOL, Data Instalação), Guest Agent (ESXi/Proxmox), Kernel/OOM e Reboot;
 #            2. Usuários (Ativos, Bloqueados, Expirados, Shell Desativado), Sudos e LDAP/AD;
 #            3. Armazenamento, Inodes, Partições RO, RAID/ZFS, SMART (bare-metal), FSTAB, NFS e SAMBA;
-#            4. Aplicações, Web, SSL, PHP, Runtimes, CMSs/Wikis (MediaWiki, DokuWiki, Nextcloud, Joomla, WP, GLPI, Roundcube, Redmine) e Containers (com versões internas);
+#            4. Aplicações, Web, SSL, PHP, Runtimes (incl. Ruby), CMSs/Wikis (MediaWiki, DokuWiki, Nextcloud, Joomla, WP, GLPI, Roundcube, Redmine) e Containers (incl. Alfresco ACS e Redmine);
 #            5. Bancos de Dados (MySQL/MariaDB, PostgreSQL, Redis, Mongo, SQLite);
 #            6. Firewall (Ativo/Inativo, Docker Bypass), Regras, SSH, Fail2Ban e Segurança;
 #            7. Portas Abertas (LISTEN), Rede, DNS, /etc/hosts e Conexões Ativas;
@@ -26,7 +26,7 @@ VERSION="3.3"
 # 1. Sistema Operacional: Identifica distro, versão, kernel, hardware/VM, verifica se está atualizado, lista quais pacotes estão pendentes e se aguarda reinicialização (reboot required).
 # 2. Usuários, Grupos, Sudo e LDAP/AD: Lista usuários ativos e todos os grupos a que pertencem, quem são os usuários/grupos sudo, histórico de acessos e integração LDAP/Active Directory/SSSD/Winbind.
 # 3. Armazenamento, Inodes, RAID/ZFS, FSTAB, NFS e SAMBA: Mostra discos/partições, checa inodes (df -i), saúde de RAID (mdadm) e ZFS, valida /etc/fstab (com timeout em montagens remotas) e mapeia NFS/Samba.
-# 4. Aplicações (Quais e Versões): Inventaria Servidores Web (Apache e Nginx bloco-a-bloco), Certbot/SSL, PHP (CLI, FPM, CGI, mod_php, extensões, php.ini, CVEs/EOL), Runtimes, Apps (Nextcloud, Joomla, WordPress, Vtiger, GLPI, Moodle, Node, Python) e Contêineres Docker/Podman (restarts, Compose e portas públicas).
+# 4. Aplicações (Quais e Versões): Inventaria Servidores Web (Apache e Nginx bloco-a-bloco), Certbot/SSL, PHP (CLI, FPM, CGI, mod_php, extensões, php.ini, CVEs/EOL), Runtimes (Node, Python, Java, .NET, Go, Ruby), Apps (Nextcloud, Joomla, WordPress, Vtiger, GLPI, Redmine, Moodle, Node, Python) e Contêineres Docker/Podman (restarts, Compose, portas públicas, Alfresco ACS e apps internas).
 # 5. Bancos de Dados (Quais, Versões e Relevantes): Detecta MariaDB/MySQL, PostgreSQL, Redis, MongoDB, Firebird, MSSQL, SQLite, mostrando versão, status, porta/bind, datadir, tamanho em disco e schemas/bases criadas.
 # 6. Firewall e Segurança: Verifica Firewall (UFW, Firewalld, NFTables, IPTables), alerta sobre portas Docker que contornam UFW/Firewalld, audita SSH, Fail2Ban (com IPs banidos por jail), SELinux/AppArmor e unidades systemd com falha.
 # 7. Portas Abertas e Rede: Lista portas TCP/UDP abertas com PID, serviço e CWD, alerta exposições sensíveis em 0.0.0.0, testa resolução DNS, exibe IPs, rotas, /etc/hosts e conexões estabelecidas.
@@ -2244,6 +2244,28 @@ if command -v go >/dev/null 2>&1; then
     add_unique_item RESUMO_APPS_VERSOES "Go:${GO_V}"
 fi
 
+if command -v ruby >/dev/null 2>&1; then
+    RUNTIME_FOUND=$((RUNTIME_FOUND + 1))
+    RUBY_V=$(ruby -v 2>/dev/null | awk '{print $2}' || echo "Instalado")
+    BUNDLER_V=""
+    if command -v bundle >/dev/null 2>&1; then
+        BUNDLER_V=$(bundle -v 2>/dev/null | awk '{print $NF}' | tr -d '()' || true)
+    fi
+    PASSENGER_V=""
+    if command -v passenger >/dev/null 2>&1; then
+        PASSENGER_V=$(passenger -v 2>/dev/null | head -n 1 | awk '{print $NF}' || true)
+    fi
+    echo -e "    • ${BOLD}Ruby:${NC} ${FG_GREEN}v${RUBY_V}${NC}${BUNDLER_V:+ (Bundler: ${BUNDLER_V})}${PASSENGER_V:+ (Passenger: ${PASSENGER_V})}"
+    add_unique_item RESUMO_APPS_VERSOES "Ruby:${RUBY_V}"
+    RUBY_PROCS=$(pgrep -fa "passenger|puma|unicorn|thin|rails server|redmine" 2>/dev/null | grep -vE "grep|auditoria_servidor" || true)
+    if [[ -n "$RUBY_PROCS" ]]; then
+        add_role "App Server (Ruby/Rails ${RUBY_V})"
+        while IFS= read -r rp; do
+            echo -e "      └─ Processo Ruby/Rails Ativo: ${FG_CYAN}$(echo "$rp" | cut -c1-110)${NC}"
+        done <<< "$RUBY_PROCS"
+    fi
+fi
+
 # 4.4 - Aplicações Web, CMSs e Sistemas Instalados no Disco (Quais e Versões)
 echo -e "\n  ${BOLD}4.4 Aplicações Web, CMSs e Sistemas Identificados no Disco (Quais e Versões):${NC}"
 SCAN_DIRS=()
@@ -2563,6 +2585,129 @@ audit_glpi_dir() {
     FOUND_APPS=$((FOUND_APPS + 1))
 }
 
+audit_redmine_dir() {
+    local app_dir="$1" ver_file="$2"
+    mark_app_audited "$app_dir" || return 0
+
+    local rm_maj="" rm_min="" rm_tin="" rm_ver="" rails_ver="" ruby_ver=""
+    local rm_db_cfg="" rm_db_adapter="" rm_db_host="" rm_db_name="" rm_db_user="" rm_db_perm=""
+    local rm_cfg_yml="" rm_attach_dir="" rm_files_dir="" rm_files_sz="" rm_smtp_method=""
+    local rm_plug_count=0 rm_plug_list="" rm_theme_count=0 rm_theme_list="" rm_app_srv=""
+
+    rm_maj=$(awk -F'=' '/^[ \t]*MAJOR[ \t]*=/ {gsub(/[^0-9]/,"",$2); print $2; exit}' "$ver_file" 2>/dev/null || true)
+    rm_min=$(awk -F'=' '/^[ \t]*MINOR[ \t]*=/ {gsub(/[^0-9]/,"",$2); print $2; exit}' "$ver_file" 2>/dev/null || true)
+    rm_tin=$(awk -F'=' '/^[ \t]*TINY[ \t]*=/ {gsub(/[^0-9]/,"",$2); print $2; exit}' "$ver_file" 2>/dev/null || true)
+    [[ -n "$rm_maj" ]] && rm_ver="${rm_maj}.${rm_min:-0}.${rm_tin:-0}"
+
+    if [[ -r "${app_dir}/Gemfile.lock" ]]; then
+        rails_ver=$(awk '/^[[:space:]]+rails \([0-9]/ {gsub(/[()]/,"",$2); print $2; exit}' "${app_dir}/Gemfile.lock" 2>/dev/null || true)
+    fi
+    if command -v ruby >/dev/null 2>&1; then
+        ruby_ver=$(ruby -v 2>/dev/null | awk '{print $2}' || true)
+    fi
+
+    for cand_db in "${app_dir}/config/database.yml" /etc/redmine/default/database.yml; do
+        if [[ -r "$cand_db" ]]; then
+            rm_db_cfg="$cand_db"
+            break
+        fi
+    done
+    if [[ -z "$rm_db_cfg" && -d /etc/redmine ]]; then
+        rm_db_cfg=$(find /etc/redmine -maxdepth 2 -type f -name "database.yml" 2>/dev/null | head -n 1 || true)
+    fi
+    if [[ -n "$rm_db_cfg" && -r "$rm_db_cfg" ]]; then
+        rm_db_adapter=$(awk '/^production:[[:space:]]*$/ {in_p=1; next} /^[^[:space:]#]/ {in_p=0} in_p && /^[[:space:]]+adapter[[:space:]]*:/ {sub(/^[^:]+:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/["'\'' \t\r]/,""); print; exit}' "$rm_db_cfg" 2>/dev/null || true)
+        rm_db_host=$(awk '/^production:[[:space:]]*$/ {in_p=1; next} /^[^[:space:]#]/ {in_p=0} in_p && /^[[:space:]]+host[[:space:]]*:/ {sub(/^[^:]+:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/["'\'' \t\r]/,""); print; exit}' "$rm_db_cfg" 2>/dev/null || true)
+        rm_db_name=$(awk '/^production:[[:space:]]*$/ {in_p=1; next} /^[^[:space:]#]/ {in_p=0} in_p && /^[[:space:]]+database[[:space:]]*:/ {sub(/^[^:]+:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/["'\'' \t\r]/,""); print; exit}' "$rm_db_cfg" 2>/dev/null || true)
+        rm_db_user=$(awk '/^production:[[:space:]]*$/ {in_p=1; next} /^[^[:space:]#]/ {in_p=0} in_p && /^[[:space:]]+username[[:space:]]*:/ {sub(/^[^:]+:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/["'\'' \t\r]/,""); print; exit}' "$rm_db_cfg" 2>/dev/null || true)
+        rm_db_perm=$(stat -c '%a' "$rm_db_cfg" 2>/dev/null || true)
+    fi
+
+    for cand_cfg in "${app_dir}/config/configuration.yml" /etc/redmine/default/configuration.yml; do
+        if [[ -r "$cand_cfg" ]]; then
+            rm_cfg_yml="$cand_cfg"
+            break
+        fi
+    done
+    if [[ -n "$rm_cfg_yml" && -r "$rm_cfg_yml" ]]; then
+        rm_attach_dir=$(awk '/^[[:space:]]*attachments_storage_path[[:space:]]*:/ && $0 !~ /^[[:space:]]*#/ {sub(/^[^:]+:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/["'\''\r]/,""); print; exit}' "$rm_cfg_yml" 2>/dev/null | trim_ws || true)
+        rm_smtp_method=$(awk '/^[[:space:]]*delivery_method[[:space:]]*:/ && $0 !~ /^[[:space:]]*#/ {sub(/^[^:]+:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/["'\'' \t\r]/,""); print; exit}' "$rm_cfg_yml" 2>/dev/null || true)
+    fi
+
+    for cand_f in "$rm_attach_dir" "${app_dir}/files" /var/lib/redmine/default/files; do
+        if [[ -n "$cand_f" && -d "$cand_f" ]]; then
+            rm_files_dir="$cand_f"
+            rm_files_sz=$(safe_du "$cand_f")
+            break
+        fi
+    done
+
+    if [[ -d "${app_dir}/plugins" ]]; then
+        while IFS= read -r p_sub; do
+            [[ -d "$p_sub" ]] || continue
+            rm_plug_count=$((rm_plug_count + 1))
+            rm_plug_list="${rm_plug_list:+${rm_plug_list}, }$(basename "$p_sub")"
+        done < <(find "${app_dir}/plugins" -mindepth 1 -maxdepth 1 -type d ! -name ".*" 2>/dev/null | sort || true)
+    fi
+
+    if [[ -d "${app_dir}/public/themes" ]]; then
+        while IFS= read -r t_sub; do
+            [[ -d "$t_sub" ]] || continue
+            local t_name=""
+            t_name=$(basename "$t_sub")
+            [[ "$t_name" == "alternate" || "$t_name" == "classic" ]] && continue
+            rm_theme_count=$((rm_theme_count + 1))
+            rm_theme_list="${rm_theme_list:+${rm_theme_list}, }${t_name}"
+        done < <(find "${app_dir}/public/themes" -mindepth 1 -maxdepth 1 -type d ! -name ".*" 2>/dev/null | sort || true)
+    fi
+
+    if pgrep -fi "Passenger.*redmine|Passenger RubyApp" >/dev/null 2>&1 || [[ -e /etc/apache2/mods-enabled/passenger.load ]]; then
+        rm_app_srv="Phusion Passenger"
+    elif pgrep -fi "puma" >/dev/null 2>&1; then
+        rm_app_srv="Puma"
+    elif pgrep -fi "unicorn" >/dev/null 2>&1; then
+        rm_app_srv="Unicorn"
+    elif pgrep -fi "thin" >/dev/null 2>&1; then
+        rm_app_srv="Thin"
+    elif pgrep -fi "rails server|webrick" >/dev/null 2>&1; then
+        rm_app_srv="WEBrick/Rails"
+    fi
+
+    echo -e "    • ${FG_GREEN}${BOLD}Redmine${rm_ver:+ v${rm_ver}}${NC} -> Caminho: ${FG_CYAN}${app_dir}${NC}"
+    if [[ -n "$ruby_ver" || -n "$rails_ver" || -n "$rm_app_srv" ]]; then
+        echo -e "      ├─ ${BOLD}Stack Ruby / Rails:${NC}    Ruby: ${FG_CYAN}${ruby_ver:-N/A}${NC} | Rails: ${FG_CYAN}${rails_ver:-N/A}${NC}${rm_app_srv:+ | App Server: ${FG_GREEN}${rm_app_srv}${NC}}"
+    fi
+    if [[ -n "$rm_db_name" || -n "$rm_db_adapter" ]]; then
+        echo -e "      ├─ ${BOLD}Banco (production):${NC}    Adapter: ${rm_db_adapter:-N/A} | Base: ${FG_CYAN}${rm_db_name:-N/A}${NC} | Host: ${rm_db_host:-localhost} | Usuário: ${rm_db_user:-N/A} ${DIM}(${rm_db_cfg})${NC}"
+    fi
+    if [[ -n "$rm_db_perm" && "$rm_db_perm" =~ [4567]$ ]]; then
+        echo -e "      ├─ ${BOLD}Permissão database.yml:${NC} ${FG_YELLOW}${rm_db_perm} (legível por outros usuários — recomendar chmod 640)${NC}"
+        add_alert "Redmine em ${app_dir}: '${rm_db_cfg}' possui permissão aberta (${rm_db_perm}) expondo credenciais de banco a usuários locais."
+    fi
+    if [[ -n "$rm_files_dir" ]]; then
+        echo -e "      ├─ ${BOLD}Anexos (files/):${NC}       ${FG_GREEN}${rm_files_dir}${NC} (Tamanho: ${FG_YELLOW}${rm_files_sz:-N/A}${NC})"
+    fi
+    if [[ -n "$rm_smtp_method" ]]; then
+        echo -e "      ├─ ${BOLD}E-mail / Notificação:${NC}  delivery_method=${rm_smtp_method} ${DIM}(${rm_cfg_yml})${NC}"
+    fi
+    if (( rm_theme_count > 0 )); then
+        echo -e "      ├─ ${BOLD}Temas Custom (${rm_theme_count}):${NC}      ${DIM}${rm_theme_list:0:110}${NC}"
+    fi
+    if (( rm_plug_count > 0 )); then
+        echo -e "      └─ ${BOLD}Plugins (${rm_plug_count}):${NC}           ${DIM}${rm_plug_list:0:110}${NC}"
+    else
+        echo -e "      └─ ${BOLD}Plugins:${NC}               ${DIM}Nenhum plugin customizado em plugins/${NC}"
+    fi
+
+    if [[ -n "$rm_ver" && "$rm_ver" =~ ^[1-4]\. ]]; then
+        add_alert "Redmine v${rm_ver} em ${app_dir} está em versão End-of-Life (Recomendado: Redmine 5.1+ / 6.0+)."
+    fi
+    add_role "Gestão de Projetos (Redmine${rm_ver:+ ${rm_ver}})"
+    add_unique_item RESUMO_APPS_VERSOES "Redmine:${rm_ver:-Ativo}"
+    add_unique_item RESUMO_SITES_DETECTADOS "Redmine${rm_ver:+ v${rm_ver}}: ${app_dir}${rm_db_name:+ (Banco: $rm_db_name)}"
+    FOUND_APPS=$((FOUND_APPS + 1))
+}
+
 # Verifica instalação do Nextcloud via Pacote SNAP (/var/snap/nextcloud)
 if [[ -d /var/snap/nextcloud/current ]] || [[ -f /snap/nextcloud/current/htdocs/version.php ]]; then
     SNAP_NC_VER_FILE="/snap/nextcloud/current/htdocs/version.php"
@@ -2709,17 +2854,7 @@ if (( ${#SCAN_DIRS[@]} > 0 )); then
                 ;;
             */lib/redmine/version.rb)
                 APP_DIR=$(dirname "$(dirname "$(dirname "$special_marker")")")
-                mark_app_audited "$APP_DIR" || continue
-                RM_MAJ=$(awk -F'=' '/^[ \t]*MAJOR[ \t]*=/ {gsub(/[^0-9]/,"",$2); print $2; exit}' "$special_marker" 2>/dev/null || true)
-                RM_MIN=$(awk -F'=' '/^[ \t]*MINOR[ \t]*=/ {gsub(/[^0-9]/,"",$2); print $2; exit}' "$special_marker" 2>/dev/null || true)
-                RM_TIN=$(awk -F'=' '/^[ \t]*TINY[ \t]*=/ {gsub(/[^0-9]/,"",$2); print $2; exit}' "$special_marker" 2>/dev/null || true)
-                RM_VER=""
-                [[ -n "$RM_MAJ" ]] && RM_VER="${RM_MAJ}.${RM_MIN:-0}.${RM_TIN:-0}"
-                echo -e "    • ${FG_GREEN}${BOLD}Redmine${RM_VER:+ v${RM_VER}}${NC} -> Caminho: ${FG_CYAN}${APP_DIR}${NC}"
-                add_role "Gestão de Projetos (Redmine${RM_VER:+ ${RM_VER}})"
-                add_unique_item RESUMO_APPS_VERSOES "Redmine:${RM_VER:-Ativo}"
-                add_unique_item RESUMO_SITES_DETECTADOS "Redmine${RM_VER:+ v${RM_VER}}: ${APP_DIR}"
-                FOUND_APPS=$((FOUND_APPS + 1))
+                audit_redmine_dir "$APP_DIR" "$special_marker"
                 ;;
             */inc/define.php)
                 if grep -q "GLPI_VERSION" "$special_marker" 2>/dev/null; then
@@ -2949,8 +3084,20 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
     [[ -n "$STOPPED_CT" ]] && echo -e "\n      • ${BOLD}Contêineres Parados:${NC} ${DIM}${STOPPED_CT}${NC}"
 
     RUNNING_IDS=$($CONTAINER_ENGINE ps -q 2>/dev/null || true)
+    ALFRESCO_FOUND=0
+    ALFRESCO_REPO_VER=""
+    ALFRESCO_SHARE_VER=""
+    ALFRESCO_SOLR_VER=""
+    ALFRESCO_COMPOSE_DIR=""
+    ALFRESCO_JVM_SUMMARY=""
+    ALFRESCO_PROPS_SUMMARY=""
+    ALFRESCO_AMPS_REPO=""
+    ALFRESCO_AMPS_SHARE=""
+    ALFRESCO_COMPONENTS=()
+    ALFRESCO_DATA_VOLS=()
+
     if [[ -n "$RUNNING_IDS" ]]; then
-        echo -e "\n    ${BOLD}${FG_CYAN}Inspeção Interna Passiva dos Contêineres Ativos (OS, PHP, Web, Bancos e CMSs):${NC}"
+        echo -e "\n    ${BOLD}${FG_CYAN}Inspeção Interna Passiva dos Contêineres Ativos (OS, PHP, Web, Bancos, CMSs e Stacks):${NC}"
         while IFS= read -r cid; do
             [[ -z "$cid" ]] && continue
             CT_NAME=$($CONTAINER_ENGINE inspect --format '{{.Name}}' "$cid" 2>/dev/null | sed 's|^/||' || echo "$cid")
@@ -2961,6 +3108,49 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
             CT_MOUNTS=$($CONTAINER_ENGINE inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}' "$cid" 2>/dev/null | trim_ws || true)
             CT_PORTS_RAW=$($CONTAINER_ENGINE port "$cid" 2>/dev/null || true)
             CT_PORTS=$(echo "$CT_PORTS_RAW" | tr '\n' '; ' | sed 's/; $//' || true)
+
+            # Detecção passiva de componentes da stack Alfresco Content Services (ACS) via imagem/labels
+            CT_ALF_ROLE=""
+            if [[ "$CT_IMAGE" =~ alfresco-content-repository|alfresco-repository ]]; then
+                CT_ALF_ROLE="Repository (ACS)"
+            elif [[ "$CT_IMAGE" =~ alfresco-share ]]; then
+                CT_ALF_ROLE="Share UI"
+            elif [[ "$CT_IMAGE" =~ alfresco-search-services|alfresco-insight-engine ]]; then
+                CT_ALF_ROLE="Search Services (Solr)"
+            elif [[ "$CT_IMAGE" =~ alfresco-transform-core|transform-core-aio ]]; then
+                CT_ALF_ROLE="Transform Core"
+            elif [[ "$CT_IMAGE" =~ alfresco-activemq ]]; then
+                CT_ALF_ROLE="ActiveMQ"
+            elif [[ "$CT_IMAGE" =~ alfresco-acs-nginx|alfresco-content-app|alfresco-digital-workspace ]]; then
+                CT_ALF_ROLE="Proxy / Content App"
+            elif [[ "$CT_IMAGE" =~ alfresco ]]; then
+                CT_ALF_ROLE="Alfresco Service"
+            fi
+
+            if [[ -n "$CT_ALF_ROLE" ]]; then
+                ALFRESCO_FOUND=1
+                [[ -z "$ALFRESCO_COMPOSE_DIR" && -n "$CT_COMPOSE_DIR" ]] && ALFRESCO_COMPOSE_DIR="$CT_COMPOSE_DIR"
+
+                # Extração estritamente segura de flags JVM/prop (nunca extrai senhas/tokens)
+                CT_ENV_SAFE=$($CONTAINER_ENGINE inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null | grep -E '^(JAVA_TOOL_OPTIONS|JAVA_OPTS|SOLR_JAVA_MEM)=' || true)
+                if [[ -n "$CT_ENV_SAFE" ]]; then
+                    CT_JVM_FLAGS=$(echo "$CT_ENV_SAFE" | grep -oE '(-Xms[^[:space:]]+|-Xmx[^[:space:]]+|-Dalfresco\.host=[^[:space:]]+|-Dshare\.host=[^[:space:]]+|-Dindex\.subsystem\.name=[^[:space:]]+|-Ddir\.root=[^[:space:]]+)' | tr '\n' ' ' | trim_ws || true)
+                    if [[ -n "$CT_JVM_FLAGS" ]]; then
+                        ALFRESCO_JVM_SUMMARY="${ALFRESCO_JVM_SUMMARY:+${ALFRESCO_JVM_SUMMARY} | }${CT_NAME}: ${CT_JVM_FLAGS}"
+                    fi
+                fi
+
+                # Medição passiva de volumes de dados Alfresco no host (alf_data, contentstore, solr)
+                CT_MOUNTS_LINES=$($CONTAINER_ENGINE inspect --format '{{range .Mounts}}{{.Source}}|{{.Destination}}{{println}}{{end}}' "$cid" 2>/dev/null || true)
+                while IFS='|' read -r m_src m_dst; do
+                    [[ -n "$m_src" && -d "$m_src" ]] || continue
+                    if [[ "$m_dst" =~ alf_data|contentstore|solrhome|data/solr|activemq/data ]]; then
+                        m_sz=$(safe_du "$m_src")
+                        add_unique_item ALFRESCO_DATA_VOLS "${CT_NAME} (${m_dst}) -> ${m_src} [${m_sz}]"
+                    fi
+                done <<< "$CT_MOUNTS_LINES"
+            fi
+            CT_ALF_REGISTERED=0
 
             if [[ -n "$CT_PORTS_RAW" ]]; then
                 while IFS= read -r cp_line; do
@@ -3002,19 +3192,25 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                     echo "PHP|${p_ver}|${p_sapi:-cli}"
                 fi
 
-                for wb in nginx apache2 httpd caddy node python3 java; do
+                for wb in nginx apache2 httpd caddy node python3 java ruby; do
                     if command -v "$wb" >/dev/null 2>&1; then
                         case "$wb" in
                             nginx)   wv=$(nginx -v 2>&1 | head -n 1) ;;
                             apache2|httpd) wv=$($wb -v 2>/dev/null | head -n 1) ;;
                             node)    wv="Node.js $(node -v 2>/dev/null)" ;;
                             python3) wv=$(python3 --version 2>/dev/null) ;;
-                            java)    wv=$(java -version 2>&1 | grep -vE '^Picked up ' | head -n 1) ;;
+                            java)    wv=$(java -version 2>&1 | grep -vE "^Picked up " | head -n 1) ;;
+                            ruby)    wv=$(ruby -v 2>/dev/null | awk "{print \"Ruby \" \$2}") ;;
                             *)       wv="$wb" ;;
                         esac
                         echo "RUNTIME|${wb}|${wv}"
                     fi
                 done
+
+                if [ -r /usr/local/tomcat/RELEASE-NOTES ]; then
+                    tc_ver=$(grep -m 1 "Apache Tomcat Version" /usr/local/tomcat/RELEASE-NOTES 2>/dev/null | sed -E "s/.*Apache Tomcat Version[[:space:]]+([0-9.]+).*/\1/")
+                    [ -n "$tc_ver" ] && echo "RUNTIME|tomcat|Apache Tomcat ${tc_ver}"
+                fi
 
                 for dbb in mariadb mysql psql redis-server mongod; do
                     if command -v "$dbb" >/dev/null 2>&1; then
@@ -3023,7 +3219,7 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                     fi
                 done
 
-                for wdir in /var/www/html /var/www /app /usr/share/nginx/html /srv /bitnami/mediawiki /opt/bitnami/mediawiki; do
+                for wdir in /var/www/html /var/www /app /usr/share/nginx/html /srv /bitnami/mediawiki /opt/bitnami/mediawiki /usr/src/redmine; do
                     [ -d "$wdir" ] || continue
                     for jv in "$wdir"/libraries/src/Version.php "$wdir"/*/libraries/src/Version.php; do
                         if [ -f "$jv" ]; then
@@ -3075,6 +3271,25 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                             echo "APP|DokuWiki${dk_vs:+ $dk_vs}|${dk_d}"
                         fi
                     done
+                    for rmv in "$wdir"/lib/redmine/version.rb "$wdir"/*/lib/redmine/version.rb; do
+                        if [ -f "$rmv" ]; then
+                            rm_d=$(dirname "$(dirname "$(dirname "$rmv")")")
+                            rm_maj=$(awk -F"=" "/^[ \t]*MAJOR[ \t]*=/ {gsub(/[^0-9]/,\"\",\$2); print \$2; exit}" "$rmv" 2>/dev/null)
+                            rm_min=$(awk -F"=" "/^[ \t]*MINOR[ \t]*=/ {gsub(/[^0-9]/,\"\",\$2); print \$2; exit}" "$rmv" 2>/dev/null)
+                            rm_tin=$(awk -F"=" "/^[ \t]*TINY[ \t]*=/ {gsub(/[^0-9]/,\"\",\$2); print \$2; exit}" "$rmv" 2>/dev/null)
+                            rm_vs=""
+                            [ -n "$rm_maj" ] && rm_vs="${rm_maj}.${rm_min:-0}.${rm_tin:-0}"
+                            rm_pcnt=0
+                            if [ -d "${rm_d}/plugins" ]; then
+                                rm_pcnt=$(find "${rm_d}/plugins" -mindepth 1 -maxdepth 1 -type d ! -name ".*" 2>/dev/null | wc -l | tr -d " ")
+                            fi
+                            rm_db=""
+                            if [ -r "${rm_d}/config/database.yml" ]; then
+                                rm_db=$(awk "/^production:[ \t]*$/ {p=1; next} /^[^ \t#]/ {p=0} p && /^[ \t]+database[ \t]*:/ {sub(/^[^:]+:[ \t]*/,\"\"); gsub(/[\"'\'' \t\r]/,\"\"); print; exit}" "${rm_d}/config/database.yml" 2>/dev/null)
+                            fi
+                            echo "APP|Redmine${rm_vs:+ v$rm_vs}|${rm_d}${rm_db:+ (Banco: $rm_db)} [Plugins: ${rm_pcnt}]"
+                        fi
+                    done
                     for ncv in "$wdir"/version.php "$wdir"/*/version.php; do
                         if [ -f "$ncv" ] && grep -q "\$OC_VersionString" "$ncv" 2>/dev/null; then
                             nc_d=$(dirname "$ncv")
@@ -3091,6 +3306,63 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                         fi
                     done
                 done
+
+                # Alfresco Content Services (Repository / Share / Search Services Solr)
+                if [ -d /usr/local/tomcat/webapps/alfresco ] || [ -r /usr/local/tomcat/shared/classes/alfresco-global.properties ]; then
+                    alf_v=""
+                    alf_vp="/usr/local/tomcat/webapps/alfresco/WEB-INF/classes/alfresco/version.properties"
+                    if [ -r "$alf_vp" ]; then
+                        av_maj=$(awk -F"=" "/^version\.major=/ {gsub(/\r/,\"\",\$2); print \$2; exit}" "$alf_vp" 2>/dev/null)
+                        av_min=$(awk -F"=" "/^version\.minor=/ {gsub(/\r/,\"\",\$2); print \$2; exit}" "$alf_vp" 2>/dev/null)
+                        av_rev=$(awk -F"=" "/^version\.revision=/ {gsub(/\r/,\"\",\$2); print \$2; exit}" "$alf_vp" 2>/dev/null)
+                        [ -n "$av_maj" ] && alf_v="${av_maj}.${av_min:-0}.${av_rev:-0}"
+                    fi
+                    if [ -z "$alf_v" ]; then
+                        alf_jar=$(ls /usr/local/tomcat/webapps/alfresco/WEB-INF/lib/alfresco-repository-*.jar 2>/dev/null | head -n 1)
+                        [ -n "$alf_jar" ] && alf_v=$(basename "$alf_jar" | sed -E "s/^alfresco-repository-([0-9][^ ]*)\.jar$/\1/")
+                    fi
+                    alf_amps=""
+                    if [ -d /usr/local/tomcat/amps ]; then
+                        alf_amps=$(find /usr/local/tomcat/amps -maxdepth 1 -type f -name "*.amp" -exec basename {} \; 2>/dev/null | sort | tr "\n" "," | sed "s/,$//")
+                    fi
+                    alf_props=""
+                    alf_gp="/usr/local/tomcat/shared/classes/alfresco-global.properties"
+                    if [ -r "$alf_gp" ]; then
+                        ap_root=$(awk -F"=" "/^[ \t]*dir\.root=/ {gsub(/\r/,\"\",\$2); print \$2; exit}" "$alf_gp" 2>/dev/null)
+                        ap_idx=$(awk -F"=" "/^[ \t]*index\.subsystem\.name=/ {gsub(/\r/,\"\",\$2); print \$2; exit}" "$alf_gp" 2>/dev/null)
+                        ap_host=$(awk -F"=" "/^[ \t]*alfresco\.host=/ {gsub(/\r/,\"\",\$2); print \$2; exit}" "$alf_gp" 2>/dev/null)
+                        ap_db=$(awk -F"=" "/^[ \t]*db\.url=/ {sub(/^[^=]+=/,\"\"); gsub(/\r/,\"\",\$0); sub(/[?].*/,\"\",\$0); sub(/\/\/[^\/@]+@/,\"//***@\",\$0); print; exit}" "$alf_gp" 2>/dev/null)
+                        [ -n "$ap_root" ] && alf_props="dir.root=${ap_root}"
+                        [ -n "$ap_idx" ]  && alf_props="${alf_props:+${alf_props} ; }index=${ap_idx}"
+                        [ -n "$ap_host" ] && alf_props="${alf_props:+${alf_props} ; }host=${ap_host}"
+                        [ -n "$ap_db" ]   && alf_props="${alf_props:+${alf_props} ; }db=${ap_db}"
+                    fi
+                    echo "ALF|REPO|${alf_v:-Detectado}|${alf_amps}|${alf_props}"
+                fi
+                if [ -d /usr/local/tomcat/webapps/share ]; then
+                    sh_v=""
+                    sh_jar=$(ls /usr/local/tomcat/webapps/share/WEB-INF/lib/alfresco-share-*.jar /usr/local/tomcat/webapps/share/WEB-INF/lib/share-*.jar 2>/dev/null | head -n 1)
+                    [ -n "$sh_jar" ] && sh_v=$(basename "$sh_jar" | sed -E "s/^(alfresco-)?share-([0-9][^ ]*)\.jar$/\2/")
+                    sh_amps=""
+                    if [ -d /usr/local/tomcat/amps_share ]; then
+                        sh_amps=$(find /usr/local/tomcat/amps_share -maxdepth 1 -type f -name "*.amp" -exec basename {} \; 2>/dev/null | sort | tr "\n" "," | sed "s/,$//")
+                    fi
+                    echo "ALF|SHARE|${sh_v:-Detectado}|${sh_amps}|"
+                fi
+                if [ -d /opt/alfresco-search-services ]; then
+                    sr_v=""
+                    sr_jar=$(ls /opt/alfresco-search-services/solr/server/solr-webapp/webapp/WEB-INF/lib/solr-core-*.jar 2>/dev/null | head -n 1)
+                    [ -n "$sr_jar" ] && sr_v=$(basename "$sr_jar" | sed -E "s/^solr-core-([0-9][^ ]*)\.jar$/\1/")
+                    sr_cores=""
+                    for sh_dir in /opt/alfresco-search-services/data/solrhome /opt/alfresco-search-services/solrhome; do
+                        if [ -d "$sh_dir" ]; then
+                            sr_cores=$(find "$sh_dir" -maxdepth 2 -name "core.properties" 2>/dev/null | while read -r cp; do basename "$(dirname "$cp")"; done | sort -u | tr "\n" "," | sed "s/,$//")
+                            [ -n "$sr_cores" ] && break
+                        fi
+                    done
+                    echo "ALF|SOLR|${sr_v:-Detectado}|${sr_cores}|"
+                fi
+
                 if [ -d /usr/lib/unifi ] || [ -d /config/data ]; then
                     uf_ver=""
                     if [ -r /usr/lib/unifi/webapps/ROOT/app-unifi/app.html ]; then
@@ -3102,7 +3374,7 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
 
             if [[ -n "$CT_PROBE" ]]; then
                 CT_ROLES_SUMMARY=""
-                while IFS='|' read -r p_type p_k p_v; do
+                while IFS='|' read -r p_type p_k p_v p_e1 p_e2; do
                     case "$p_type" in
                         OS)      echo -e "        ├─ SO Interno:      ${FG_GREEN}${p_k}${NC}" ;;
                         PHP)
@@ -3121,6 +3393,37 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                             add_unique_item RESUMO_BANCOS_ATIVOS "Container(${CT_NAME}):${p_k}"
                             CT_ROLES_SUMMARY="${CT_ROLES_SUMMARY:+${CT_ROLES_SUMMARY}, }DB:${p_k}"
                             ;;
+                        ALF)
+                            ALFRESCO_FOUND=1
+                            [[ -z "$ALFRESCO_COMPOSE_DIR" && -n "$CT_COMPOSE_DIR" ]] && ALFRESCO_COMPOSE_DIR="$CT_COMPOSE_DIR"
+                            case "$p_k" in
+                                REPO)
+                                    ALFRESCO_REPO_VER="$p_v"
+                                    [[ -n "$p_e1" ]] && ALFRESCO_AMPS_REPO="$p_e1"
+                                    [[ -n "$p_e2" ]] && ALFRESCO_PROPS_SUMMARY="$p_e2"
+                                    add_unique_item ALFRESCO_COMPONENTS "${CT_NAME} [Repository ACS v${p_v}] (${CT_IMAGE})"
+                                    CT_ALF_REGISTERED=1
+                                    echo -e "        ├─ ${FG_GREEN}${BOLD}Alfresco Repository (ACS):${NC} v${p_v}${p_e1:+ | AMPs: ${DIM}${p_e1}${NC}}"
+                                    [[ -n "$p_e2" ]] && echo -e "        ├─ Config Alfresco: ${DIM}${p_e2}${NC}"
+                                    CT_ROLES_SUMMARY="${CT_ROLES_SUMMARY:+${CT_ROLES_SUMMARY}, }Alfresco ACS ${p_v}"
+                                    ;;
+                                SHARE)
+                                    ALFRESCO_SHARE_VER="$p_v"
+                                    [[ -n "$p_e1" ]] && ALFRESCO_AMPS_SHARE="$p_e1"
+                                    add_unique_item ALFRESCO_COMPONENTS "${CT_NAME} [Share UI v${p_v}] (${CT_IMAGE})"
+                                    CT_ALF_REGISTERED=1
+                                    echo -e "        ├─ ${FG_GREEN}${BOLD}Alfresco Share UI:${NC} v${p_v}${p_e1:+ | AMPs: ${DIM}${p_e1}${NC}}"
+                                    CT_ROLES_SUMMARY="${CT_ROLES_SUMMARY:+${CT_ROLES_SUMMARY}, }Alfresco Share ${p_v}"
+                                    ;;
+                                SOLR)
+                                    ALFRESCO_SOLR_VER="$p_v"
+                                    add_unique_item ALFRESCO_COMPONENTS "${CT_NAME} [Search Services / Solr ${p_v}] (${CT_IMAGE})"
+                                    CT_ALF_REGISTERED=1
+                                    echo -e "        ├─ ${FG_GREEN}${BOLD}Alfresco Search (Solr):${NC} v${p_v}${p_e1:+ | Cores: ${FG_CYAN}${p_e1}${NC}}"
+                                    CT_ROLES_SUMMARY="${CT_ROLES_SUMMARY:+${CT_ROLES_SUMMARY}, }Alfresco Solr ${p_v}"
+                                    ;;
+                            esac
+                            ;;
                         APP)
                             echo -e "        ├─ Aplicação/CMS:   ${FG_GREEN}${BOLD}${p_k}${NC} em ${p_v}"
                             add_unique_item RESUMO_SITES_DETECTADOS "Container ${CT_NAME}: ${p_k} (${p_v})"
@@ -3135,6 +3438,8 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                                 add_alert "Container '${CT_NAME}' executa ${p_k} em ramo legado (< 6.x)."
                             elif [[ "$p_k" =~ ^GLPI[[:space:]]+v[0-9]\. ]]; then
                                 add_alert "Container '${CT_NAME}' executa ${p_k} em versão End-of-Life (< 10.x)."
+                            elif [[ "$p_k" =~ ^Redmine[[:space:]]+v[1-4]\. ]]; then
+                                add_alert "Container '${CT_NAME}' executa ${p_k} em versão End-of-Life (Recomendado: Redmine 5.1+ / 6.0+)."
                             fi
                             ;;
                     esac
@@ -3146,7 +3451,42 @@ if [[ -n "$CONTAINER_ENGINE" ]]; then
                 add_unique_item RESUMO_CONTAINERS_ATIVOS "${CT_NAME} [${CT_IMAGE}]"
                 add_role "Docker (${CT_NAME})"
             fi
+            if [[ -n "$CT_ALF_ROLE" && "$CT_ALF_REGISTERED" == "0" ]]; then
+                add_unique_item ALFRESCO_COMPONENTS "${CT_NAME} [${CT_ALF_ROLE}] (${CT_IMAGE})"
+            fi
         done <<< "$RUNNING_IDS"
+    fi
+
+    # Resumo consolidado da Stack Alfresco Content Services (Docker)
+    if (( ALFRESCO_FOUND == 1 )); then
+        echo -e "\n    ${FG_GREEN}${BOLD}Resumo Consolidado — Stack Alfresco Content Services (Docker):${NC}"
+        [[ -n "$ALFRESCO_COMPOSE_DIR" ]]  && echo -e "      ├─ ${BOLD}Diretório Compose:${NC}    ${FG_CYAN}${ALFRESCO_COMPOSE_DIR}${NC}"
+        echo -e "      ├─ ${BOLD}Versões Detectadas:${NC}   Repository: ${FG_GREEN}${ALFRESCO_REPO_VER:-Via imagem}${NC} | Share: ${FG_GREEN}${ALFRESCO_SHARE_VER:-N/A}${NC} | Solr: ${FG_GREEN}${ALFRESCO_SOLR_VER:-N/A}${NC}"
+        if (( ${#ALFRESCO_COMPONENTS[@]} > 0 )); then
+            echo -e "      ├─ ${BOLD}Componentes Ativos (${#ALFRESCO_COMPONENTS[@]}):${NC}"
+            for alf_c in "${ALFRESCO_COMPONENTS[@]}"; do
+                echo -e "      │   • ${alf_c}"
+            done
+        fi
+        [[ -n "$ALFRESCO_JVM_SUMMARY" ]]   && echo -e "      ├─ ${BOLD}Flags JVM / Env:${NC}      ${DIM}${ALFRESCO_JVM_SUMMARY:0:180}${NC}"
+        [[ -n "$ALFRESCO_PROPS_SUMMARY" ]] && echo -e "      ├─ ${BOLD}Global Properties:${NC}    ${DIM}${ALFRESCO_PROPS_SUMMARY}${NC}"
+        [[ -n "$ALFRESCO_AMPS_REPO" ]]     && echo -e "      ├─ ${BOLD}AMPs Repository:${NC}      ${FG_CYAN}${ALFRESCO_AMPS_REPO}${NC}"
+        [[ -n "$ALFRESCO_AMPS_SHARE" ]]    && echo -e "      ├─ ${BOLD}AMPs Share:${NC}           ${FG_CYAN}${ALFRESCO_AMPS_SHARE}${NC}"
+        if (( ${#ALFRESCO_DATA_VOLS[@]} > 0 )); then
+            echo -e "      └─ ${BOLD}Volumes de Dados no Host:${NC}"
+            for alf_v in "${ALFRESCO_DATA_VOLS[@]}"; do
+                echo -e "          • ${FG_YELLOW}${alf_v}${NC}"
+            done
+        else
+            echo -e "      └─ ${BOLD}Volumes de Dados:${NC}     ${DIM}Usando volumes gerenciados ou sem bind alf_data/solr detectado no host${NC}"
+        fi
+
+        if [[ -n "$STOPPED_CT" && "$STOPPED_CT" =~ alfresco|solr ]]; then
+            add_alert "Stack Alfresco possui contêiner(es) parado(s)/exited: ${STOPPED_CT}."
+        fi
+        add_role "GED / ECM (Alfresco Content Services${ALFRESCO_REPO_VER:+ ${ALFRESCO_REPO_VER}})"
+        add_unique_item RESUMO_APPS_VERSOES "Alfresco-ACS:${ALFRESCO_REPO_VER:-Docker}"
+        add_unique_item RESUMO_SITES_DETECTADOS "Alfresco Content Services${ALFRESCO_REPO_VER:+ v${ALFRESCO_REPO_VER}}${ALFRESCO_COMPOSE_DIR:+ (${ALFRESCO_COMPOSE_DIR})}"
     fi
 elif command -v docker >/dev/null 2>&1; then
     echo -e "    • Docker instalado, porém inativo ou requer root."
