@@ -828,7 +828,16 @@ log_info "Teste nova conexão antes de encerrar a sessão atual."
 # 5.1 - Portas declaradas, conexão atual e listeners
 awk '$1=="port" {print $2}' "$LOG_DIR/ssh-global" > "$LOG_DIR/ssh-ports"
 if [[ -n "${SSH_CURRENT_PORT:-}" ]]; then printf '%s\n' "$SSH_CURRENT_PORT" >> "$LOG_DIR/ssh-ports"; fi
-ss -H -ltnp | awk '/"sshd"/ {n=split($4,a,":"); print a[n]}' >> "$LOG_DIR/ssh-ports"
+# Ignorar túneis/listeners em loopback (ex.: 127.0.0.1:6010 de X11 Forwarding) para não expô-los no UFW.
+ss -H -ltnp | awk '/"sshd"/ {
+    addr=$4
+    n=split(addr, a, ":")
+    port=a[n]
+    sub(/:[^:]+$/, "", addr)
+    gsub(/^\[|\]$/, "", addr)
+    sub(/%.*$/, "", addr)
+    if (addr !~ /^127\./ && addr != "::1") print port
+}' >> "$LOG_DIR/ssh-ports"
 if systemctl is-active --quiet ssh.socket; then
     systemctl show ssh.socket -p Listen --value | python3 -c '
 import re, sys
