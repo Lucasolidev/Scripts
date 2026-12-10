@@ -89,8 +89,17 @@
 > 8. **Operacoes Destrutivas e Idempotencia**:
 >    - Antes de excluir, sobrescrever, desregistrar ou mover dados, valide os alvos exatos e confirme que backups ou exportacoes foram criados com sucesso e possuem conteudo.
 >    - Em scripts e funcoes que alterem estado, declare `[CmdletBinding(SupportsShouldProcess = $true)]` e envolva cada alteracao em `$PSCmdlet.ShouldProcess($alvo, $operacao)`. Ajuste `ConfirmImpact` ao risco. O atributo disponibiliza `-WhatIf` e `-Confirm`, mas nao bloqueia sozinho comandos nativos, APIs .NET ou etapas auxiliares.
->    - Em `-WhatIf`, permita apenas leitura e planejamento: inclusive criacao de backups e arquivos deve respeitar a simulacao. Execute a confirmacao textual adicional somente depois de `ShouldProcess` autorizar a etapa, sem prompts extras durante a simulacao.
->    - Solicite uma confirmacao textual explicita antes da etapa irreversivel. Uma opcao para ignorar a confirmacao so pode existir quando seu nome deixa o risco evidente.
+>    - Em `-WhatIf`, permita apenas leitura e planejamento: inclusive criacao de backups e arquivos deve respeitar a simulacao. Execute a confirmacao interativa adicional somente depois de `ShouldProcess` autorizar a etapa, sem prompts extras durante a simulacao.
+>    - Para qualquer pergunta ou confirmacao interativa de Sim/Nao em scripts PowerShell (inclusive antes de etapas irreversiveis), **padronize obrigatoriamente** o uso de `$Host.UI.PromptForChoice` com opcoes `&Sim` e `&Nao` (evitando `Read-Host` manual com `S/n` ou palavras longas). Defina sempre o indice `1` (`Nao`) como padrao seguro ao pressionar `Enter`. Uma opcao para ignorar a confirmacao so pode existir quando o nome do parametro deixar o risco evidente:
+>      ```powershell
+>      $opcaoSim = New-Object System.Management.Automation.Host.ChoiceDescription '&Sim', 'Confirmar e prosseguir.'
+>      $opcaoNao = New-Object System.Management.Automation.Host.ChoiceDescription '&Nao', 'Cancelar sem aplicar alteracoes.'
+>      $opcoesConfirmacao = [System.Management.Automation.Host.ChoiceDescription[]]@($opcaoSim, $opcaoNao)
+>      $escolha = $Host.UI.PromptForChoice('Confirmacao', 'Deseja prosseguir?', $opcoesConfirmacao, 1)
+>      if ($escolha -ne 0) {
+>          # Cancelado pelo operador (codigo de saida 2)
+>      }
+>      ```
 >    - Se um arquivo de destino ja existir, preserve-o e interrompa a execucao por padrao. Nunca sobrescreva silenciosamente backups ou imagens-base.
 >    - Estruture o script para poder ser executado novamente com seguranca ou para interromper com uma mensagem clara sobre o estado encontrado.
 >
