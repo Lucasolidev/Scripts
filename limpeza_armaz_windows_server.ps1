@@ -18,7 +18,7 @@
     ao comando '/StartComponentCleanup' para remover versoes antigas de componentes ja substituidos
     (impede a desinstalacao de atualizacoes ja instaladas).
 .PARAMETER ConfirmarResetBaseIrreversivel
-    Quando informado em conjunto com -ResetBase, dispensa a confirmacao textual interativa para
+    Quando informado em conjunto com -ResetBase, dispensa a confirmacao interativa (Sim/Nao) para
     automacoes nao-interativas conscientes do impacto irreversivel do /ResetBase.
 .EXAMPLE
     .\limpeza_armaz_windows_server.ps1
@@ -27,7 +27,7 @@
 .EXAMPLE
     .\limpeza_armaz_windows_server.ps1 -ResetBase -WhatIf
 .NOTES
-    Versao: 1.6
+    Versao: 1.7
     Requisitos: PowerShell 3.0 ou superior (Windows Server 2012, 2012 R2, 2016, 2019, 2022, 2025 e Windows 10/11).
     Privilegios: Requer privilegios de Administrador para operacoes do DISM (validacao realizada em tempo
     de execucao para manter compatibilidade com PowerShell 3.0, -WhatIf e Invoke-Expression).
@@ -164,7 +164,7 @@ $textoPrivilegio = if ($isAdmin) { 'Administrador' } else { 'Usuario padrao (ins
 $dataExecucao = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " Script de Limpeza do Component Store (WinSxS) v1.6" -ForegroundColor Cyan
+Write-Host " Script de Limpeza do Component Store (WinSxS) v1.7" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  Computador: $env:COMPUTERNAME | Data/Hora: $dataExecucao" -ForegroundColor DarkGray
 Write-Host "  Privilegio: $textoPrivilegio" -ForegroundColor DarkGray
@@ -195,8 +195,18 @@ try {
             if ($ResetBase -and $suportaRecursosAvancadosDism -and (-not $ConfirmarResetBaseIrreversivel)) {
                 Write-Host "`n[ATENCAO] A opcao -ResetBase remove versoes antigas de componentes substituidos." -ForegroundColor Yellow
                 Write-Host "Apos a execucao, nao sera possivel desinstalar atualizacoes do Windows ja instaladas." -ForegroundColor Yellow
-                $respostaResetBase = Read-Host 'Digite RESETBASE para confirmar e prosseguir'
-                if ($respostaResetBase -cne 'RESETBASE') {
+
+                $opcaoSim = New-Object System.Management.Automation.Host.ChoiceDescription '&Sim', 'Confirmar e prosseguir com /ResetBase.'
+                $opcaoNao = New-Object System.Management.Automation.Host.ChoiceDescription '&Nao', 'Cancelar a operacao sem alterar o sistema.'
+                $opcoesConfirmacao = [System.Management.Automation.Host.ChoiceDescription[]]@($opcaoSim, $opcaoNao)
+                $escolhaResetBase = $Host.UI.PromptForChoice(
+                    'Confirmacao de /ResetBase',
+                    'Deseja confirmar e prosseguir com /ResetBase?',
+                    $opcoesConfirmacao,
+                    1
+                )
+
+                if ($escolhaResetBase -ne 0) {
                     $confirmadoResetBase = $false
                     $status = 'Cancelado pelo operador na confirmacao de ResetBase'
                     $corStatus = 'Yellow'
