@@ -21,7 +21,7 @@
 .EXAMPLE
     .\agendar_reinicio.ps1 -Horario 23:30 -WhatIf
 .NOTES
-    Versao: 1.2
+    Versao: 1.3
     Requisitos: Windows PowerShell 5.1 ou PowerShell 7.
     Requer privilegios de Administrador para agendar o reinicio do sistema.
     Saida: 0 = sucesso ou simulacao; 1 = falha; 2 = cancelamento.
@@ -44,12 +44,54 @@ $corStatus = 'Red'
 $etapa = 'Validacao inicial'
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " Script de Agendamento de Reinicio v1.2" -ForegroundColor Cyan
+Write-Host " Script de Agendamento de Reinicio v1.3" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-# Limpa teclas pendentes no buffer do teclado antes da solicitacao interativa
-if ($Host.UI.RawUI -and ($Host.UI.RawUI | Get-Member -Name 'FlushInputBuffer')) {
-    $Host.UI.RawUI.FlushInputBuffer()
+function Invoke-ShutdownCommand {
+    <#
+    .SYNOPSIS
+        Executa shutdown.exe sem converter stderr em erro terminante no PowerShell 5.1.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Argumentos,
+
+        [Parameter(Mandatory = $true)]
+        [int[]]$CodigosAceitos,
+
+        [Parameter(Mandatory = $true)]
+        [string]$MensagemFalha
+    )
+
+    # No Windows PowerShell 5.1, 2>$null com $ErrorActionPreference = 'Stop' transforma stderr em erro terminante.
+    $preferenciaAnterior = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & shutdown.exe @Argumentos 2>$null | Out-Null
+        $codigoExecucao = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $preferenciaAnterior
+    }
+
+    if ($CodigosAceitos -notcontains $codigoExecucao) {
+        throw "$MensagemFalha (codigo de saida $codigoExecucao)."
+    }
+
+    return $codigoExecucao
+}
+
+# Limpa teclas pendentes no buffer do teclado somente antes da solicitacao interativa
+if ([string]::IsNullOrWhiteSpace($Horario) -and $Host.UI.RawUI) {
+    try {
+        $Host.UI.RawUI.FlushInputBuffer()
+    }
+    catch {
+        if (-not ($_.Exception -is [System.NotImplementedException] -or $_.Exception.InnerException -is [System.NotImplementedException])) {
+            Write-Verbose 'Nao foi possivel limpar o buffer de entrada do console.'
+        }
+    }
 }
 
 $dataAlvo = $null
@@ -91,29 +133,25 @@ try {
     if (($null -eq $PSCmdlet) -or $PSCmdlet.ShouldProcess("Computador Local", "Agendar reinicio para $dataAlvo ($segundos segundos)")) {
         $etapa = 'Agendamento com shutdown.exe'
 
-        Write-Host "==========================================================" -ForegroundColor Cyan
-        Write-Host " O computador sera reiniciado em $segundos segundos." -ForegroundColor Green
-        Write-Host " Horario agendado: $dataAlvo" -ForegroundColor Green
-        Write-Host "==========================================================" -ForegroundColor Cyan
-
-        Write-Host " IMPORTANTE: Para CANCELAR este reinicio, abra o Prompt de" -ForegroundColor Yellow
-        Write-Host " Comando ou PowerShell e digite o comando: shutdown /a" -ForegroundColor Yellow
-        Write-Host "==========================================================" -ForegroundColor Cyan
-
-        # Cancela agendamento previo para evitar conflitos (silenciosamente)
-        & shutdown.exe /a 2>$null | Out-Null
+        # Cancela agendamento previo para evitar conflitos (0 = cancelado, 1116 = nenhum reinicio pendente)
+        Invoke-ShutdownCommand -Argumentos @('/a') -CodigosAceitos @(0, 1116) -MensagemFalha 'Nao foi possivel verificar ou cancelar o agendamento previo' | Out-Null
 
         # Executa o comando de shutdown do Windows
-        & shutdown.exe /r /t $segundos /f 2>$null | Out-Null
-        $shutdownExit = $LASTEXITCODE
+        $shutdownExit = Invoke-ShutdownCommand -Argumentos @('/r', '/t', ([string]$segundos), '/f') -CodigosAceitos @(0) -MensagemFalha 'O comando shutdown.exe falhou ao agendar o reinicio'
 
         if ($shutdownExit -eq 0) {
+            Write-Host "==========================================================" -ForegroundColor Cyan
+            Write-Host " O computador sera reiniciado em $segundos segundos." -ForegroundColor Green
+            Write-Host " Horario agendado: $dataAlvo" -ForegroundColor Green
+            Write-Host "==========================================================" -ForegroundColor Cyan
+
+            Write-Host " IMPORTANTE: Para CANCELAR este reinicio, abra o Prompt de" -ForegroundColor Yellow
+            Write-Host " Comando ou PowerShell e digite o comando: shutdown /a" -ForegroundColor Yellow
+            Write-Host "==========================================================" -ForegroundColor Cyan
+
             $status = 'Reinicio agendado com exito'
             $corStatus = 'Green'
             $codigoSaida = 0
-        }
-        else {
-            throw "O comando shutdown.exe falhou com codigo de saida $shutdownExit."
         }
     }
     elseif ($WhatIfPreference) {
