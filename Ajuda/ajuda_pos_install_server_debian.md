@@ -175,7 +175,7 @@ btop
 htop
 ```
 
-#### `iotop` (Diagnóstico de I/O de Disco)
+#### `iotop-c` (Diagnóstico de I/O de Disco via `iotop`)
 ```bash
 # Exibir apenas processos que estão efetuando I/O no momento
 sudo iotop -oP
@@ -209,8 +209,15 @@ ncdu /var/log
 
 ### 6.2 Rede, Portas e Conectividade
 
-#### `ss` & `net-tools` (Inspeção de Portas e Conexões)
+#### `iproute2`, `iputils-ping` & `ethtool` (Interfaces, Portas, Link e Conectividade)
 ```bash
+# Listar IPs, interfaces e rotas (substitutos modernos de ifconfig e route)
+ip -br a
+ip r
+
+# Verificar estado físico/velocidade da placa de rede (substituto de mii-tool)
+sudo ethtool eth0
+
 # Listar todas as portas TCP/UDP em escuta com nome do processo (alias 'ports')
 sudo ss -tulanp
 

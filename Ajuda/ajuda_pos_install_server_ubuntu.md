@@ -153,7 +153,7 @@ As dependências essenciais são `locales`, `openssh-server`, `sudo`, `fail2ban`
 | :--- | :--- | :--- |
 | `btop` | Mostra CPU, memória, processos, discos e rede em um painel interativo no terminal. | Disponibiliza para uso manual; ajuda a identificar consumo e gargalos em tempo real. |
 | `htop` | Mostra processos e consumo de CPU/memória, permitindo ordenar e inspecionar a lista. | Disponibiliza para uso manual como alternativa de monitoramento de processos. |
-| `iotop` | Mostra quais processos estão lendo/escrevendo em disco. | Disponibiliza para investigar gargalos de entrada/saída. A coleta depende dos recursos/permissões do kernel. |
+| `iotop-c` | Versão moderna em C do monitor de I/O que mostra quais processos estão lendo/escrevendo em disco (fornece o comando `iotop` via `alternatives`). | Disponibiliza para investigar gargalos de entrada/saída com menor consumo de recursos. A coleta depende dos recursos/permissões do kernel. |
 | `sysstat` | Fornece ferramentas como `sar`, `iostat` e `pidstat` para estatísticas de CPU, memória, disco e processos, incluindo histórico. | Define `ENABLED="true"` quando existe `/etc/default/sysstat` e habilita/inicia o serviço; a frequência de coleta segue a configuração do pacote. |
 | `ncdu` | Mostra o espaço usado pelas pastas e permite navegar pelos maiores consumidores. | Disponibiliza para análise manual de disco; não executa limpeza automática. |
 
@@ -162,8 +162,10 @@ As dependências essenciais são `locales`, `openssh-server`, `sudo`, `fail2ban`
 | Pacote | Para que serve | O que o script faz com ele |
 | :--- | :--- | :--- |
 | `curl` | Faz requisições e transferências por protocolos como HTTP/HTTPS; útil para consultar APIs e testar serviços. | Disponibiliza para uso manual e para o alias `myip`, que consulta o IP público quando executado. |
-| `dnsutils` | Fornece consultas DNS, como `dig` e `nslookup`, para investigar resolução de nomes. | Disponibiliza para uso manual. No Ubuntu 26.04 homologado, o pacote virtual é atendido por `bind9-dnsutils`. |
-| `net-tools` | Fornece ferramentas tradicionais de rede, como `ifconfig`, `netstat`, `route` e `arp`. | Disponibiliza para diagnóstico e compatibilidade com procedimentos antigos. O alias `ports` usa `ss`, não `netstat`. |
+| `iproute2` | Conjunto moderno de ferramentas de rede do kernel Linux (`ip`, `ss`, `bridge`, `tc`), substituto oficial do legado `net-tools`. | Disponibiliza e garante `ip` e `ss` (usados no banner MOTD, detecção SSH e alias `ports='sudo ss -tulanp'`). |
+| `iputils-ping` | Fornece o utilitário `ping` para testes básicos de conectividade e latência ICMP (IPv4/IPv6). | Garante disponibilidade mesmo em imagens minimal ou contêineres enxutos. |
+| `ethtool` | Consulta e diagnostica parâmetros de hardware das interfaces de rede (velocidade, link, duplex, driver e offload), substituindo o antigo `mii-tool`. | Disponibiliza para diagnóstico manual das placas de rede. |
+| `bind9-dnsutils` | Fornece consultas DNS, como `dig` e `nslookup`, para investigar resolução de nomes. | Disponibiliza para uso manual no Ubuntu 24.04 e 26.04. |
 | `mtr-tiny` | Combina sondagens de conectividade e descoberta de rota para mostrar latência/perdas por salto; fornece `mtr` em terminal. | Disponibiliza para investigar caminhos de rede manualmente. |
 | `iperf3` | Mede a capacidade de transferência entre dois pontos, com um lado atuando como servidor e o outro como cliente. | Disponibiliza a ferramenta; não inicia testes nem cria uma regra UFW para sua porta de teste. |
 | `nmap` | Consulta portas e serviços de um destino para diagnosticar o que está acessível pela rede. | Disponibiliza para varreduras manuais; não executa varredura de redes durante a instalação. |
@@ -179,7 +181,7 @@ As dependências essenciais são `locales`, `openssh-server`, `sudo`, `fail2ban`
 | `tree` | Exibe pastas e arquivos em forma de árvore, facilitando a compreensão da estrutura. | Disponibiliza para inspeção manual. |
 | `rsync` | Sincroniza arquivos/diretórios, com transferência incremental e opções de preservação de atributos. | Disponibiliza para transferências e rotinas definidas pelo administrador. Não configura um backup recorrente ou destino remoto. |
 | `unzip` | Extrai e lista o conteúdo de arquivos ZIP. | Disponibiliza para manipulação manual de arquivos compactados. |
-| `p7zip-full` / `7zip` | Fornece ferramentas 7-Zip para compactar/extrair arquivos, incluindo o formato `.7z`. | Seleciona `p7zip-full` no Ubuntu 24.04 e `7zip` no Ubuntu 26.04. Não compacta backups automaticamente. |
+| `7zip` | Fornece a suíte oficial 7-Zip (`7z`) para compactar/extrair arquivos, incluindo `.7z`. | Instala o pacote oficial `7zip` no Ubuntu 24.04 e 26.04. Não compacta backups automaticamente. |
 | `acl` | Fornece `getfacl` e `setfacl` para consultar/definir permissões adicionais por usuário ou grupo. | Disponibiliza para administração de permissões. Não aplica ACLs de aplicação web ou acesso amplo às pastas automaticamente. |
 | `cron` | Agendador clássico de tarefas (`crontab`, `/etc/cron.d`, `/etc/cron.daily`), ausente em instalações minimal do Ubuntu. | Instala o pacote e habilita/inicia o serviço `cron`, garantindo suporte a agendamentos tradicionais sem criar tarefas extras. |
 
@@ -274,7 +276,7 @@ htop
 
 ---
 
-### 4.2 Diagnóstico de Gargalos de Disco e I/O (`iotop`)
+### 4.2 Diagnóstico de Gargalos de Disco e I/O (`iotop-c` / `iotop`)
 Permite identificar instantaneamente qual processo está travando o servidor com leitura ou gravação pesada em disco:
 ```bash
 # Abre o monitor interativo de I/O em tempo real
@@ -384,7 +386,7 @@ sudo tcpdump -i eth0 -w /tmp/captura_rede.pcap
 
 ---
 
-### 5.5 Consultas de DNS (`dnsutils` / `dig` / `nslookup`)
+### 5.5 Consultas de DNS (`bind9-dnsutils` / `dig` / `nslookup`)
 ```bash
 # Consulta rápida de registro A via servidor DNS padrão
 dig google.com +short
@@ -398,6 +400,21 @@ dig meu_dominio.com.br TXT +short
 
 # Consulta reversa de IP (PTR)
 dig -x 8.8.8.8 +short
+```
+
+---
+
+### 5.6 Interfaces, Rotas, Portas e Link Físico (`iproute2` / `ethtool`)
+```bash
+# Listar IPs, interfaces e rotas (substitutos modernos de ifconfig e route)
+ip -br a
+ip r
+
+# Listar portas TCP/UDP em escuta e processos (alias 'ports')
+sudo ss -tulanp
+
+# Verificar link físico, velocidade e duplex da placa de rede (substituto de mii-tool)
+sudo ethtool eth0
 ```
 
 ---
@@ -533,7 +550,7 @@ rsync -avzhP --dry-run /var/www/meu_site/ /backup/www/
 
 ---
 
-### 7.5 Descompactação de Arquivos (`unzip` / `p7zip-full` / `7zip`)
+### 7.5 Descompactação de Arquivos (`unzip` / `7zip`)
 ```bash
 # Descompacta arquivo .zip em uma pasta de destino
 unzip arquivo.zip -d /caminho/destino/
