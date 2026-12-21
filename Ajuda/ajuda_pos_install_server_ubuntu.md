@@ -181,6 +181,7 @@ As dependências essenciais são `locales`, `openssh-server`, `sudo`, `fail2ban`
 | `tree` | Exibe pastas e arquivos em forma de árvore, facilitando a compreensão da estrutura. | Disponibiliza para inspeção manual. |
 | `rsync` | Sincroniza arquivos/diretórios, com transferência incremental e opções de preservação de atributos. | Disponibiliza para transferências e rotinas definidas pelo administrador. Não configura um backup recorrente ou destino remoto. |
 | `unzip` | Extrai e lista o conteúdo de arquivos ZIP. | Disponibiliza para manipulação manual de arquivos compactados. |
+| `bzip2` | Compacta/descompacta arquivos `.bz2` (`bzip2`, `bunzip2`, `bzcat`) e habilita suporte direto a `.tar.bz2` no `tar` (`tar -xjf`). | Disponibiliza para manipulação manual de arquivos compactados. |
 | `7zip` | Fornece a suíte oficial 7-Zip (`7z`) para compactar/extrair arquivos, incluindo `.7z`. | Instala o pacote oficial `7zip` no Ubuntu 24.04 e 26.04. Não compacta backups automaticamente. |
 | `acl` | Fornece `getfacl` e `setfacl` para consultar/definir permissões adicionais por usuário ou grupo. | Disponibiliza para administração de permissões. Não aplica ACLs de aplicação web ou acesso amplo às pastas automaticamente. |
 | `cron` | Agendador clássico de tarefas (`crontab`, `/etc/cron.d`, `/etc/cron.daily`), ausente em instalações minimal do Ubuntu. | Instala o pacote e habilita/inicia o serviço `cron`, garantindo suporte a agendamentos tradicionais sem criar tarefas extras. |
@@ -550,10 +551,13 @@ rsync -avzhP --dry-run /var/www/meu_site/ /backup/www/
 
 ---
 
-### 7.5 Descompactação de Arquivos (`unzip` / `7zip`)
+### 7.5 Descompactação de Arquivos (`unzip` / `bzip2` / `7zip`)
 ```bash
 # Descompacta arquivo .zip em uma pasta de destino
 unzip arquivo.zip -d /caminho/destino/
+
+# Descompacta arquivo .tar.bz2 com suporte nativo do bzip2
+tar -xjvf arquivo.tar.bz2 -C /caminho/destino/
 
 # Descompacta arquivo .7z ou .tar.gz com 7z
 7z x backup.7z -o/caminho/destino/

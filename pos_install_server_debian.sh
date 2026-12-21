@@ -10,7 +10,7 @@
 # O que este script faz (Descrição e Auditoria de Funções):
 # 1. Valida privilégios de execução (Root ou Sudo) e captura logs de auditoria em /root e na Home.
 # 2. Atualiza os repositórios APT e aplica patches de segurança do sistema (opcional).
-# 3. Instala utilitários vitais (curl, vim, ncdu, btop, htop, tmux, fail2ban, auditd, audispd-plugins, bind9-dnsutils, iproute2, iputils-ping, ethtool, unattended-upgrades, mtr, iperf3, nmap, tcpdump, iotop-c, jq, tree, rsync, unzip, 7zip, sysstat, acl, cron, systemd-timesyncd).
+# 3. Instala utilitários vitais (curl, vim, ncdu, btop, htop, tmux, fail2ban, auditd, audispd-plugins, bind9-dnsutils, iproute2, iputils-ping, ethtool, unattended-upgrades, mtr, iperf3, nmap, tcpdump, iotop-c, jq, tree, rsync, unzip, bzip2, 7zip, sysstat, acl, cron, systemd-timesyncd).
 # 4. Ajusta locales (en_US/pt_BR UTF-8), fuso horário (America/Sao_Paulo + NTP) e layout de teclado (ABNT2 + US-Intl).
 # 5. Aplica e verifica flags noexec,nosuid,nodev em /dev/shm (redução da execução direta, não isolamento de root).
 # 6. Configura aliases de produtividade e segurança no Shell (ll='ls -alFh', rm, cp, mv, df, free, ports, myip, update, clean, reload).
@@ -371,7 +371,7 @@ PACOTES_ESSENCIAIS=(locales openssh-server sudo fail2ban python3-systemd unatten
 if ! is_wsl && ! systemd-detect-virt --container --quiet; then
     PACOTES_ESSENCIAIS+=(auditd audispd-plugins)
 fi
-PACOTES_OPCIONAIS=(curl ncdu btop htop tmux iproute2 iputils-ping ethtool bind9-dnsutils vim mtr-tiny iperf3 nmap tcpdump iotop-c jq tree rsync unzip 7zip sysstat acl cron)
+PACOTES_OPCIONAIS=(curl ncdu btop htop tmux iproute2 iputils-ping ethtool bind9-dnsutils vim mtr-tiny iperf3 nmap tcpdump iotop-c jq tree rsync unzip bzip2 7zip sysstat acl cron)
 [[ "$CONFIGURAR_VIM" != S ]] || PACOTES_OPCIONAIS+=(git ca-certificates)
 
 if ! VIRT_TYPE=$(systemd-detect-virt 2>/dev/null); then VIRT_TYPE=none; fi
