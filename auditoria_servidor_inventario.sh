@@ -3948,21 +3948,51 @@ if command -v apt-mark >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1;
         MANUAL_TOTAL=$(echo "$MANUAL_ALL" | wc -l | trim_ws)
         MANUAL_FILTERED=$(echo "$MANUAL_ALL" | grep -vE '^(lib|linux-|ubuntu-|debian-|base-|bsd|coreutils|dash|bash|diffutils|dpkg|e2fs|findutils|gcc-|g\+\+|grep|gzip|hostname|init|iproute|iputils|kbd|kmod|locales|login|lsb-|mawk|mount|ncurses|netbase|passwd|perl|procps|sed|sensible-|systemd|sysv|tar|tzdata|udev|util-linux|vim-tiny|whiptail|zlib|fonts-|language-pack-|man-db|manpages|adduser|apt|ca-certificates|console-setup|cron|dbus|dmidecode|eject|fdisk|gnupg|gpg|grub-|hdparm|info|install-info|isc-dhcp-client|less|logrotate|lshw|lsof|nano|netplan|networkd-dispatcher|ntfs-3g|openssh-client|os-prober|parted|pciutils|plymouth|polkitd|psmisc|python3-minimal|readline-common|rsyslog|shim-signed|snapd|sudo|ufw|unattended-upgrades|usbutils|uuid-runtime|xdg-user-dirs|xkb-data|xxd)' | head -n 40 || true)
         if [[ -n "$MANUAL_FILTERED" ]]; then
-            MANUAL_WITH_VER=""
+            MANUAL_ITEMS=()
             while IFS= read -r mp; do
-                [[ -z "$mp" ]] && continue
-                mp_v=$(_get_pkg_ver "$mp")
-                MANUAL_WITH_VER="${MANUAL_WITH_VER:+${MANUAL_WITH_VER}, }${mp}${mp_v:+ (${mp_v})}"
+                [[ -n "$mp" ]] && MANUAL_ITEMS+=("$mp")
             done <<< "$MANUAL_FILTERED"
-            echo -e "    • ${BOLD}Pacotes Manuais Relevantes (APT — ${MANUAL_TOTAL} manuais no total, Top 40 utilitários/apps):${NC}"
-            echo -e "      └─ ${DIM}${MANUAL_WITH_VER}${NC}"
+            if (( ${#MANUAL_ITEMS[@]} > 0 )); then
+                echo -e "    • ${BOLD}Pacotes Manuais Relevantes (APT — ${MANUAL_TOTAL} manuais no total, Top 40 utilitários/apps):${NC}"
+                MANUAL_COUNT=${#MANUAL_ITEMS[@]}
+                MANUAL_IDX=0
+                for mp in "${MANUAL_ITEMS[@]}"; do
+                    MANUAL_IDX=$((MANUAL_IDX + 1))
+                    mp_v=$(_get_pkg_ver "$mp")
+                    BRANCH="├─"
+                    (( MANUAL_IDX == MANUAL_COUNT )) && BRANCH="└─"
+                    if [[ -n "$mp_v" ]]; then
+                        echo -e "      ${BRANCH} ${FG_CYAN}${mp}${NC} (${FG_YELLOW}v${mp_v}${NC})"
+                    else
+                        echo -e "      ${BRANCH} ${FG_CYAN}${mp}${NC}"
+                    fi
+                done
+            fi
         fi
     fi
 elif command -v dnf >/dev/null 2>&1; then
-    DNF_USER_PKGS=$(timeout 6 dnf repoquery --userinstalled --qf '%{name} (%{version})' 2>/dev/null | grep -vE '^(kernel|glibc|systemd|basesystem|filesystem|coreutils|bash|dnf|rpm|selinux|grub2|dracut|NetworkManager|openssh-clients|sudo|chrony|firewalld)' | head -n 40 | paste -sd ', ' - || true)
+    DNF_USER_PKGS=$(timeout 6 dnf repoquery --userinstalled --qf '%{name}|%{version}' 2>/dev/null | grep -vE '^(kernel|glibc|systemd|basesystem|filesystem|coreutils|bash|dnf|rpm|selinux|grub2|dracut|NetworkManager|openssh-clients|sudo|chrony|firewalld)\|' | head -n 40 || true)
     if [[ -n "$DNF_USER_PKGS" ]]; then
-        echo -e "    • ${BOLD}Pacotes Instalados pelo Usuário (DNF — Top 40):${NC}"
-        echo -e "      └─ ${DIM}${DNF_USER_PKGS}${NC}"
+        DNF_ITEMS=()
+        while IFS= read -r dp_line; do
+            [[ -n "$dp_line" ]] && DNF_ITEMS+=("$dp_line")
+        done <<< "$DNF_USER_PKGS"
+        if (( ${#DNF_ITEMS[@]} > 0 )); then
+            echo -e "    • ${BOLD}Pacotes Instalados pelo Usuário (DNF — Top 40):${NC}"
+            DNF_COUNT=${#DNF_ITEMS[@]}
+            DNF_IDX=0
+            for dp_line in "${DNF_ITEMS[@]}"; do
+                DNF_IDX=$((DNF_IDX + 1))
+                IFS='|' read -r dp_name dp_ver <<< "$dp_line"
+                BRANCH="├─"
+                (( DNF_IDX == DNF_COUNT )) && BRANCH="└─"
+                if [[ -n "$dp_ver" ]]; then
+                    echo -e "      ${BRANCH} ${FG_CYAN}${dp_name}${NC} (${FG_YELLOW}v${dp_ver}${NC})"
+                else
+                    echo -e "      ${BRANCH} ${FG_CYAN}${dp_name}${NC}"
+                fi
+            done
+        fi
     fi
 fi
 
