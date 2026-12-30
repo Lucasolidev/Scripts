@@ -1084,21 +1084,29 @@ while IFS=: read -r u_name _ u_uid _ _ u_home u_shell; do
         U_GROUPS=$(id -Gn "$u_name" 2>/dev/null | tr ' ' ', ' || echo "N/A")
         PASS_STATE=$(get_user_auth_status "$u_name")
         SSH_KEYS_INFO=$(get_user_ssh_keys_info "$u_home")
+        if [[ "$u_name" != "root" && "$PASS_STATE" == *"Conta Bloqueada (Locked)"* && "$PASS_STATE" != *"EXPIRADA"* && "$SSH_KEYS_INFO" != "Nenhuma" ]]; then
+            _old_lock_lbl="${FG_RED}Conta Bloqueada (Locked)${NC}"
+            _new_lock_lbl="${FG_GREEN}Ativa (Somente Chave SSH / Senha Bloqueada)${NC}"
+            PASS_STATE="${PASS_STATE/"$_old_lock_lbl"/"$_new_lock_lbl"}"
+        fi
         echo -e "    • Usuário: ${FG_CYAN}${BOLD}${u_name}${NC} (UID: ${u_uid}) | Status: ${PASS_STATE} | Home: ${u_home} | Shell: ${DIM}${u_shell}${NC}"
         echo -e "      ├─ ${BOLD}Grupos a que pertence:${NC} ${FG_YELLOW}${U_GROUPS}${NC}"
         echo -e "      └─ ${BOLD}Chaves SSH:${NC}            ${SSH_KEYS_INFO}"
         if [[ "$PASS_STATE" == *"Sem Senha Definida"* ]]; then
             add_critical_alert "Usuário '${u_name}' com shell de login ativo (${u_shell}) está SEM SENHA definida (NP)."
         fi
-        if [[ "$PASS_STATE" == *"Conta Bloqueada"* || "$PASS_STATE" == *"EXPIRADA"* ]]; then
-            if [[ "$u_name" != "root" || "$PASS_STATE" == *"EXPIRADA"* ]]; then
-                add_unique_item DISABLED_USERS_SUMMARY "${u_name} (UID:${u_uid}, Locked/Expirada)"
-            fi
+        if [[ "$PASS_STATE" == *"EXPIRADA"* ]]; then
+            add_unique_item DISABLED_USERS_SUMMARY "${u_name} (UID:${u_uid}, Expirada)"
             if [[ "$u_name" != "root" && "$SSH_KEYS_INFO" != "Nenhuma" ]]; then
-                add_alert "Conta bloqueada/expirada '${u_name}' ainda possui chave(s) SSH autorizada(s) em ${u_home}/.ssh/authorized_keys."
+                add_alert "Conta expirada '${u_name}' ainda possui chave(s) SSH autorizada(s) em ${u_home}/.ssh/authorized_keys."
             fi
             if [[ "$u_name" != "root" && "$U_GROUPS" =~ (^|[[:space:],])(sudo|wheel|admin|docker|lxd)([[:space:],]|$) ]]; then
-                add_alert "Conta bloqueada/expirada '${u_name}' ainda pertence a grupo privilegiado (${U_GROUPS})."
+                add_alert "Conta expirada '${u_name}' ainda pertence a grupo privilegiado (${U_GROUPS})."
+            fi
+        elif [[ "$PASS_STATE" == *"Conta Bloqueada"* && "$u_name" != "root" ]]; then
+            add_unique_item DISABLED_USERS_SUMMARY "${u_name} (UID:${u_uid}, Locked)"
+            if [[ "$U_GROUPS" =~ (^|[[:space:],])(sudo|wheel|admin|docker|lxd)([[:space:],]|$) ]]; then
+                add_alert "Conta bloqueada '${u_name}' ainda pertence a grupo privilegiado (${U_GROUPS})."
             fi
         fi
     elif (( u_uid >= 1000 && u_uid < 65534 )); then
